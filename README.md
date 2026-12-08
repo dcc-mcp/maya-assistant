@@ -30,6 +30,10 @@ cmds.unloadPlugin(plugin)
 
 Batch Maya loads/unloads the plug-in without a menu, dock or native AuroraView imports. A missing MCP adapter, a stopped/unregistered instance, or an older adapter without the proposed [read-only getter](https://github.com/dcc-mcp/dcc-mcp-maya/pull/639) leaves the source unbound. This host never starts a server to obtain an ID, guesses from selection, or picks the first instance. A displayed UUID is diagnostic, **not a credential**. No source context, scene data or bearer token is sent anywhere in this preview.
 
+## What owns the controls?
+
+When the web surface cannot load, the dock shows the actual blocking reason and one keyboard-operable **Connection details** disclosure. Opening it reads the current local registration for diagnostics; it does not connect, grant access, send a message, or start a server. A mounted web surface owns its own connection indicator, mode switch and composer: the native host does not draw a duplicate toolbar. The stock unpinned preview has no chat controls. Do not use a debug bridge or an arbitrary URL to simulate them.
+
 ## Package the web surface (maintainers)
 
 1. Review a published `dcc-mcp/dcc-assistant` release, verify its provenance, offline/no-bridge behavior and redistribution terms. Pin its exact version and SHA-256 in `src/maya_assistant/bundle.py` in a reviewed host PR. No released pin exists in this revision; no command-line override or development URL is accepted.
