@@ -10,9 +10,15 @@ jobs:
   contracts:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # Python 3.9 builds are not published for the Ubuntu 26.04 "latest"
+        # image, so that cell uses the last image that ships them.
+        os: [ubuntu-24.04, ubuntu-latest, windows-latest]
         python: ["3.9", "3.12"]
+        exclude:
+          - os: ubuntu-latest
+            python: "3.9"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
