@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling==1.33.0; python_version >= '3.10'", "hatchling==1.17.1; python_version < '3.10'"]
+build-backend = "hatchling.build"
+
+[project]
+name = "maya-assistant"
+version = "0.0.1.dev0"
+description = "Optional Maya menu and dock for the shared DCC Assistant static frontend"
+readme = "README.md"
+requires-python = ">=3.7"
+license = {file = "LICENSE"}
+authors = [{name = "DCC-MCP contributors"}]
+# Maya, its PySide binding, and preapproved native wheels are host-owned.
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/dcc-mcp/maya-assistant"
+Issues = "https://github.com/dcc-mcp/maya-assistant/issues"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "tools", "tests", "pyproject.toml", "AGENTS.md", "README.md", "LICENSE", "NOTICE", "justfile", "vx.toml", ".github/workflows/ci.yml"]
+artifacts = ["src/maya_assistant/_web/**"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/maya_assistant"]
+artifacts = ["src/maya_assistant/_web/**"]
+
+[tool.ruff]
+target-version = "py37"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]

@@ -1,0 +1,32 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  repository-contract:
+    uses: dcc-mcp/.github/.github/workflows/repo-contract.yml@447bc0af5ee97173426c62b4a80c10497ad08eca
+    with:
+      ref: 447bc0af5ee97173426c62b4a80c10497ad08eca
+  contracts:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: extractions/setup-just@v3
+        with:
+          just-version: "1.59.0"
+      - run: python -m pip install ruff==0.16.10 build
+      - run: just check
+      - run: just package
+      - name: Test installed wheel, not the source tree
+        shell: bash
+        run: |
+          python -m pip install --no-deps dist/*.whl
+          cd "$RUNNER_TEMP"
+          python -I -c "import maya_assistant as m; assert m.plugin_path().is_file(); import sys; assert 'maya.cmds' not in sys.modules"
