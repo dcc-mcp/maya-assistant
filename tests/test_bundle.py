@@ -40,7 +40,9 @@ class TestPack(unittest.TestCase):
         with patch.object(bundle, "PIN", pin), patch.object(
             bundle, "__file__", self.root / "bundle.py"
         ):
-            self.assertEqual(bundle.packaged_entry(), self.out / "index.html")
+            # packaged_entry() resolves __file__, so the expected path must be
+            # resolved too: Windows runners hand back 8.3 short temp paths.
+            self.assertEqual(bundle.packaged_entry(), (self.out / "index.html").resolve())
             (self.out / ".release-sha256").write_text("mismatch")
             with self.assertRaises(bundle.NotReady):
                 bundle.packaged_entry()
