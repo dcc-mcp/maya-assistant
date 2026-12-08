@@ -69,6 +69,35 @@ class TestNotice(unittest.TestCase):
                 finally:
                     dock.close()
 
+    def test_reopen_focus_float_redock_and_unload_one_qt_dock(self):
+        from types import ModuleType
+        from unittest.mock import Mock
+
+        maya = ModuleType("maya")
+        maya.cmds = Mock()
+        maya.cmds.about.return_value = False
+        with patch.dict(sys.modules, maya=maya), patch.object(host, "_dock", None):
+            with patch.object(host.surface, "mount", side_effect=NotReady("Test package missing")):
+                first = host.open_panel()
+                self.assertIs(host.open_panel(), first)
+                first.setFloating(True)
+                self.app.processEvents()
+                self.assertTrue(first.isFloating())
+                first.setFloating(False)
+                self.app.processEvents()
+                self.assertFalse(first.isFloating())
+                self.assertEqual(self.owner.dockWidgetArea(first), QtCore.Qt.RightDockWidgetArea)
+                first.close()
+                self.app.processEvents()
+                self.assertIsNone(host._dock)
+                second = host.open_panel()
+                self.assertIsNot(second, first)
+                self.assertEqual(
+                    self.owner.findChildren(QtWidgets.QDockWidget, host.DOCK), [second]
+                )
+                host.uninstall_menu()
+                self.assertIsNone(host._dock)
+
     def test_web_child_owns_its_chrome(self):
         def mount(parent, layout):
             child = QtWidgets.QWidget(parent)
