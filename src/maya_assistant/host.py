@@ -60,6 +60,55 @@ def _qt_owner(cmds):
     return QtCore, QtWidgets, wrapInstance(int(ptr), QtWidgets.QMainWindow)
 
 
+def _add_unavailable_notice(core, widgets, body, layout, detail):
+    """Only the fallback owns a native status; a loaded page owns its own chrome."""
+    layout.setContentsMargins(16, 16, 16, 12)
+    layout.setSpacing(8)
+    title = widgets.QLabel("Chat unavailable", body)
+    font = title.font()
+    font.setBold(True)
+    title.setFont(font)
+    layout.addWidget(title)
+
+    reason = widgets.QLabel(detail, body)
+    reason.setTextFormat(core.Qt.PlainText)
+    reason.setWordWrap(True)
+    layout.addWidget(reason)
+
+    toggle = widgets.QToolButton(body)
+    toggle.setObjectName("mayaAssistantConnectionDetails")
+    toggle.setText("Connection details")
+    toggle.setCheckable(True)
+    toggle.setFocusPolicy(core.Qt.StrongFocus)
+    toggle.setToolButtonStyle(core.Qt.ToolButtonTextBesideIcon)
+    toggle.setArrowType(core.Qt.RightArrow)
+    layout.addWidget(toggle, 0, core.Qt.AlignLeft)
+    diagnostics = widgets.QLabel(body)
+    diagnostics.setTextFormat(core.Qt.PlainText)
+    diagnostics.setWordWrap(True)
+    diagnostics.setTextInteractionFlags(core.Qt.TextSelectableByMouse)
+    diagnostics.hide()
+    layout.addWidget(diagnostics)
+    layout.addStretch(1)
+
+    def show_details(expanded):
+        if expanded:
+            # Diagnostic only: never start a server or use an old ID to bind a chat.
+            instance_id = current_context().instance_id
+            registration = (
+                "Maya MCP instance: " + instance_id
+                if instance_id
+                else "No confirmed Maya MCP instance."
+            )
+            diagnostics.setText(registration + "\nPersonal Agent session: not connected.")
+        else:
+            diagnostics.clear()
+        toggle.setArrowType(core.Qt.DownArrow if expanded else core.Qt.RightArrow)
+        diagnostics.setVisible(expanded)
+
+    toggle.toggled.connect(show_details)
+
+
 def _show_new(cmds, on_close):
     core, widgets, owner = _qt_owner(cmds)
     if owner.findChild(widgets.QDockWidget, DOCK):
@@ -85,23 +134,19 @@ def _show_new(cmds, on_close):
         body = widgets.QWidget(dock)
         dock.setWidget(body)
         layout = widgets.QVBoxLayout(body)
-        context = current_context()
-        message = "Personal Agent is not connected. This preview cannot send messages or run tools."
-        if context.instance_id:
-            message += "\nMaya registration (not a session grant): " + context.instance_id
-        else:
-            message += "\nThis Maya process has no confirmed DCC-MCP instance ID."
-        status = widgets.QLabel(message, body)
-        status.setWordWrap(True)
-        layout.addWidget(status)
+        layout.setContentsMargins(0, 0, 0, 0)
         try:
             dock.view = surface.mount(body, layout)
         except NotReady as exc:
-            status.setText(message + "\n" + str(exc))
+            _add_unavailable_notice(core, widgets, body, layout, str(exc))
         except Exception:
             LOG.exception("Native DCC Assistant surface failed to initialize")
-            status.setText(
-                message + "\nAuroraView could not open the panel. See Maya's Script Editor."
+            _add_unavailable_notice(
+                core,
+                widgets,
+                body,
+                layout,
+                "AuroraView could not open the assistant. See Maya's Script Editor.",
             )
         owner.addDockWidget(core.Qt.RightDockWidgetArea, dock)
         dock.show()
