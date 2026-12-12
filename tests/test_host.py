@@ -118,6 +118,7 @@ class TestHost(unittest.TestCase):
         self.cmds.about.return_value = False
         self.menus = set()
         self.menu_labels = {}
+        self.menu_tags = {}
         self.items = {}
 
         self.cmds.menu.side_effect = self._menu_query
@@ -140,10 +141,14 @@ class TestHost(unittest.TestCase):
                 return self.menu_labels.get(name)
             if kwargs.get("itemArray"):
                 return [key for key, entry in self.items.items() if entry["parent"] == name]
+            if kwargs.get("docTag"):
+                return self.menu_tags.get(name)
             raise ValueError("Unexpected query")
         self.menus.add(name)
         if "label" in kwargs:
             self.menu_labels[name] = kwargs["label"]
+        if "docTag" in kwargs:
+            self.menu_tags[name] = kwargs["docTag"]
         return name
 
     def _menu_item(self, name=None, exists=False, **kwargs):
@@ -175,6 +180,7 @@ class TestHost(unittest.TestCase):
         else:
             self.menus.discard(name)
             self.menu_labels.pop(name, None)
+            self.menu_tags.pop(name, None)
 
     def _add_adapter_menu(self):
         self._menu_query(host.PARENT_MENU, label=host.PARENT_LABEL)
@@ -305,6 +311,41 @@ class TestHost(unittest.TestCase):
         host.uninstall_menu()
         self.assertIn(host.MENU, self.menus)
         self.assertEqual(set(self.items), {"other"})
+
+    def test_standalone_root_is_reused_after_preservation(self):
+        # A preserved root must be recognizable and reusable on a later install.
+        host.install_menu()
+        original_tag = self.menu_tags[host.MENU]
+        self.items["other"] = {"parent": host.MENU, "label": "Other"}
+        host.uninstall_menu()
+        self.assertIn(host.MENU, self.menus)
+        self.assertEqual(set(self.items), {"other"})
+        self.assertIsNone(host._menu)
+
+        host.install_menu()
+
+        self.assertIn(host.MENU, self.menus)
+        self.assertIn("other", self.items)
+        self.assertEqual(self.menu_tags[host.MENU], original_tag)
+        owned = host._owned_item["name"]
+        self.assertEqual(self.items[owned]["parent"], host.MENU)
+        self.assertIs(self.items[owned]["command"], host.open_panel)
+        self.assertEqual(len(self._created_menu_items()), 2)
+
+        # Uninstalling again still preserves the third-party child, then a
+        # further install keeps working rather than erroring as unowned.
+        host.uninstall_menu()
+        self.assertIn(host.MENU, self.menus)
+        self.assertEqual(set(self.items), {"other"})
+        host.install_menu()
+        self.assertIn(host.MENU, self.menus)
+        self.assertIn("other", self.items)
+
+    def test_unrelated_menu_root_is_still_rejected(self):
+        self._menu_query(host.MENU, label="Some Other Vendor")
+        with self.assertRaisesRegex(RuntimeError, "unowned"):
+            host.install_menu()
+        self.assertFalse(self.items)
 
     def test_migration_to_parent_removes_old_owned_menu(self):
         host.install_menu()

@@ -17,6 +17,7 @@ PARENT_MENU = "DccMcpMenu"
 PARENT_LABEL = "DCC Buddy"
 MENU_ITEM = "dccMcpAssistantOpenPanel"
 ITEM_LABEL = "Open Assistant"
+MENU_TAG = "dcc-buddy/assistant/menu"
 LOG = logging.getLogger(__name__)
 _menu = None
 _owned_item = None
@@ -63,9 +64,22 @@ def install_menu():
     created = False
     if not shared:
         if cmds.menu(MENU, exists=True):
-            raise RuntimeError("An unowned Maya AI Assistant menu already exists.")
-        cmds.menu(MENU, label=PARENT_LABEL, parent="MayaWindow", tearOff=False)
-        created = True
+            # A root we created earlier may have been preserved because a third
+            # party added children to it. Its docTag outlives our in-process
+            # state, so recognize it as ours and reuse it instead of rejecting
+            # it as unowned. An unrelated menu with the same name is still
+            # refused, and its children are never touched.
+            if cmds.menu(MENU, query=True, docTag=True) != MENU_TAG:
+                raise RuntimeError("An unowned Maya AI Assistant menu already exists.")
+        else:
+            cmds.menu(
+                MENU,
+                label=PARENT_LABEL,
+                parent="MayaWindow",
+                tearOff=False,
+                docTag=MENU_TAG,
+            )
+            created = True
     tag = "dcc-buddy/assistant/" + uuid.uuid4().hex
     try:
         name = MENU_ITEM
