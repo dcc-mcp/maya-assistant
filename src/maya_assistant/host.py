@@ -2,6 +2,7 @@
 
 import logging
 import threading
+import uuid
 
 from dcc_assistant_host.qt_layout import fit_initial_panel, panel_sizes
 
@@ -12,8 +13,13 @@ from .context import current_context
 MENU = "dccMcpMayaAssistantMenu"
 DOCK = "dccMcpMayaAssistantDock"
 TITLE = "DCC Buddy for Maya"
+PARENT_MENU = "DccMcpMenu"
+PARENT_LABEL = "DCC Buddy"
+MENU_ITEM = "dccMcpAssistantOpenPanel"
+ITEM_LABEL = "Open Assistant"
 LOG = logging.getLogger(__name__)
 _menu = None
+_owned_item = None
 _dock = None
 
 
@@ -24,23 +30,57 @@ def _main_thread():
         raise RuntimeError("Maya AI Assistant must be called from Maya's UI thread.")
 
 
+def _is_own_item(cmds, item):
+    # Maya can serialize Python callbacks. A queryable docTag survives that
+    # conversion and distinguishes a replaced menu item from our contribution.
+    if not item or not cmds.menuItem(item["name"], exists=True):
+        return False
+    return cmds.menuItem(item["name"], query=True, docTag=True) == item["tag"]
+
+
+def _remove_contribution(cmds, menu, item):
+    if not _is_own_item(cmds, item):
+        return
+    cmds.deleteUI(item["name"], menuItem=True)
+    if menu == MENU and cmds.menu(MENU, exists=True):
+        if not cmds.menu(MENU, query=True, itemArray=True):
+            cmds.deleteUI(MENU, menu=True)
+
+
 def install_menu():
-    global _menu
+    global _menu, _owned_item
     _main_thread()
     from maya import cmds
 
     if cmds.about(batch=True):
         return
-    if _menu and cmds.menu(_menu, exists=True):
+    shared = cmds.menu(PARENT_MENU, exists=True) and (
+        cmds.menu(PARENT_MENU, query=True, label=True) == PARENT_LABEL
+    )
+    parent = PARENT_MENU if shared else MENU
+    if _menu == parent and _is_own_item(cmds, _owned_item):
         return
-    if cmds.menu(MENU, exists=True):
-        raise RuntimeError("An unowned Maya AI Assistant menu already exists.")
-    _menu = cmds.menu(MENU, label=TITLE, parent="MayaWindow", tearOff=False)
+    created = False
+    if not shared:
+        if cmds.menu(MENU, exists=True):
+            raise RuntimeError("An unowned Maya AI Assistant menu already exists.")
+        cmds.menu(MENU, label=PARENT_LABEL, parent="MayaWindow", tearOff=False)
+        created = True
+    tag = "dcc-buddy/assistant/" + uuid.uuid4().hex
     try:
-        cmds.menuItem(parent=_menu, label="Open Assistant", command=open_panel)
+        name = MENU_ITEM
+        if cmds.menuItem(name, exists=True):
+            name += "_" + uuid.uuid4().hex
+        item = cmds.menuItem(name, parent=parent, label=ITEM_LABEL, docTag=tag, command=open_panel)
     except Exception:
-        uninstall_menu()
+        if created:
+            cmds.deleteUI(MENU, menu=True)
         raise
+
+    # Install first so a failed migration leaves the independent menu working.
+    previous_menu, previous_item = _menu, _owned_item
+    _menu, _owned_item = parent, {"name": item, "tag": tag}
+    _remove_contribution(cmds, previous_menu, previous_item)
 
 
 def _qt_owner(cmds):
@@ -190,12 +230,11 @@ def open_panel(*_):
 
 
 def uninstall_menu():
-    global _menu
+    global _menu, _owned_item
     _main_thread()
     from maya import cmds
 
     if _dock is not None:
         _dock.close()
-    if _menu and cmds.menu(_menu, exists=True):
-        cmds.deleteUI(_menu, menu=True)
-    _menu = None
+    _remove_contribution(cmds, _menu, _owned_item)
+    _menu, _owned_item = None, None
