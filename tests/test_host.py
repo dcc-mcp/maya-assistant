@@ -6,7 +6,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from maya_assistant import bundle, context, host, plugin_path, surface  # noqa: E402
+from dcc_assistant_host import bundle  # noqa: E402
+
+from maya_assistant import context, host, plugin_path, surface  # noqa: E402
 
 
 class TestIdentity(unittest.TestCase):
@@ -31,12 +33,34 @@ class TestIdentity(unittest.TestCase):
 
 
 class TestSurface(unittest.TestCase):
+    def test_adapter_wraps_the_native_owner_only_with_matching_maya_qt(self):
+        cmds, adapter, side = Mock(), Mock(), Mock()
+        cmds.about.return_value = "5.15.2"
+        with patch.dict(sys.modules, auroraview_maya=adapter, PySide2=side):
+            adapter.get_qt_binding.return_value = ("PySide6", 6)
+            with self.assertRaises(bundle.NotReady):
+                host._qt_owner(cmds)
+            adapter.get_maya_main_window.assert_not_called()
+            adapter.get_qt_binding.return_value = ("PySide2", 5)
+            _, _, owner = host._qt_owner(cmds)
+        self.assertIs(owner, adapter.get_maya_main_window.return_value)
+        adapter.get_maya_main_window.assert_called_once_with(base_type=side.QtWidgets.QMainWindow)
+
+    def test_missing_maya_factory_never_falls_back_to_generic_core(self):
+        core = Mock()
+        with patch.dict(
+            sys.modules, auroraview=core, auroraview_maya=SimpleNamespace()
+        ), patch.object(surface, "packaged_entry", return_value=Path("index.html")):
+            with self.assertRaisesRegex(bundle.NotReady, "create_frontend"):
+                surface.mount(object(), Mock())
+        core.create_webview.assert_not_called()
+
     def test_no_pin_does_not_initialize_auroraview(self):
         av = Mock()
         with patch.dict(sys.modules, auroraview_maya=av), patch.object(bundle, "PIN", None):
             with self.assertRaises(bundle.NotReady):
                 surface.mount(object(), Mock())
-        av.register.assert_not_called()
+        av.create_frontend.assert_not_called()
 
     def test_child_only_local_entry_and_no_window_bridge(self):
         entry = Path("staged/_web/index.html")
@@ -44,35 +68,48 @@ class TestSurface(unittest.TestCase):
         with patch.dict(sys.modules, auroraview=core, auroraview_maya=maya):
             with patch.object(surface, "packaged_entry", return_value=entry):
                 view = surface.mount(parent, layout)
-        maya.register.assert_called_once_with()
-        self.assertIs(view, core.create_webview.return_value)
-        args = core.create_webview.call_args[1]
+        maya.create_frontend.assert_called_once()
+        core.create_webview.assert_not_called()
+        self.assertIs(view, maya.create_frontend.return_value)
+        args = maya.create_frontend.call_args[1]
         self.assertIs(args["parent"], parent)
-        self.assertEqual(args["asset_root"], str(entry.parent))
-        self.assertEqual(args["mode"], "child")
+        self.assertEqual(args["frontend"], entry)
+        self.assertEqual(args["embed_mode"], "child")
         self.assertNotIn("url", args)
+        self.assertNotIn("window_api", args)
         self.assertNotIn("api", args)
         for key in (
             "allow_file_protocol",
-            "window_api",
+            "context_menu",
             "allow_new_window",
             "debug",
             "capture_file_drop",
         ):
             self.assertIs(args[key], False)
-        view.load_file.assert_called_once_with(str(entry))
+        view.load_file.assert_not_called()
         layout.addWidget.assert_called_once_with(view)
 
     def test_partial_initialization_releases_child(self):
         core, maya = Mock(), Mock()
-        view = core.create_webview.return_value
-        view.load_file.side_effect = OSError
+        view = maya.create_frontend.return_value
+        view.show.side_effect = OSError
         with patch.dict(sys.modules, auroraview=core, auroraview_maya=maya):
             with patch.object(surface, "packaged_entry", return_value=Path("index.html")):
                 with self.assertRaises(OSError):
                     surface.mount(object(), Mock())
         view.close.assert_called_once_with()
         view.deleteLater.assert_called_once_with()
+
+    def test_uses_registered_maya_context_with_the_shared_surface(self):
+        core, maya, layout, clock = Mock(), Mock(), Mock(), Mock()
+        with patch.dict(sys.modules, auroraview=core, auroraview_maya=maya), patch.object(
+            surface, "packaged_entry", return_value=Path("web/index.html")
+        ), patch.object(surface, "AssistantSurface") as shared:
+            panel = surface.mount(object(), layout, clock)
+        shared.assert_called_once_with(
+            maya.create_frontend.return_value, clock, read_context=context.current_context
+        )
+        self.assertIs(panel, shared.return_value)
 
 
 class TestHost(unittest.TestCase):
