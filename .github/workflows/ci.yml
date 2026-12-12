@@ -28,6 +28,8 @@ jobs:
         with:
           just-version: "1.59.0"
       - run: python -m pip install ruff==0.16.10 build
+      - name: Install the tested shared host SDK
+        run: python -m pip install --no-deps "git+https://github.com/dcc-mcp/dcc-assistant-host.git@b56c67dd1aeb6dbc6007d641278b058e914acf2c"
       - run: just check
       - run: just package
       - name: Test installed wheel, not the source tree
@@ -35,4 +37,4 @@ jobs:
         run: |
           python -m pip install --no-deps dist/*.whl
           cd "$RUNNER_TEMP"
-          python -I -c "import maya_assistant as m; assert m.plugin_path().is_file(); import sys; assert 'maya.cmds' not in sys.modules"
+          python -I -c "import maya_assistant as m; from maya_assistant import host; from dcc_assistant_host import __version__; assert __version__ == m.__version__; assert m.plugin_path().is_file(); import sys; assert not set(('maya.cmds', 'qtpy', 'auroraview', 'auroraview_maya')) & sys.modules.keys()"

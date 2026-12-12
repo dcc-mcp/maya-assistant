@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+__version__ = "0.1.0"
+
 
 def plugin_path() -> Path:
     """Path to the Maya Plug-in Manager entry shipped in this distribution."""

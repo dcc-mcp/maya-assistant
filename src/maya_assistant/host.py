@@ -3,13 +3,15 @@
 import logging
 import threading
 
+from dcc_assistant_host.qt_layout import fit_initial_panel, panel_sizes
+
 from . import surface
 from .bundle import NotReady
 from .context import current_context
 
 MENU = "dccMcpMayaAssistantMenu"
 DOCK = "dccMcpMayaAssistantDock"
-TITLE = "Maya AI Assistant"
+TITLE = "DCC Buddy for Maya"
 LOG = logging.getLogger(__name__)
 _menu = None
 _dock = None
@@ -42,22 +44,22 @@ def install_menu():
 
 
 def _qt_owner(cmds):
-    from maya.OpenMayaUI import MQtUtil
-
-    # Match Maya's actual Qt ABI, not whichever PySide happens to be importable.
+    # Select the PySide ABI supplied by this Maya before importing the adapter.
     major = str(cmds.about(qtVersion=True)).partition(".")[0]
     if major == "6":
         from PySide6 import QtCore, QtWidgets
-        from shiboken6 import wrapInstance
     elif major == "5":
         from PySide2 import QtCore, QtWidgets
-        from shiboken2 import wrapInstance
     else:
         raise RuntimeError("Unsupported Maya Qt version; expected Qt 5 or 6.")
-    ptr = MQtUtil.mainWindow()
-    if not ptr:
-        raise RuntimeError("Maya has no interactive main window.")
-    return QtCore, QtWidgets, wrapInstance(int(ptr), QtWidgets.QMainWindow)
+    try:
+        from auroraview_maya import get_maya_main_window, get_qt_binding
+    except (ImportError, OSError) as exc:
+        raise NotReady("Install AuroraView Maya and its matching Qt dependencies.") from exc
+    binding, api = get_qt_binding()
+    if (binding, api) != ("PySide6" if major == "6" else "PySide2", int(major)):
+        raise NotReady("AuroraView must use the PySide binding supplied by this Maya.")
+    return QtCore, QtWidgets, get_maya_main_window(base_type=QtWidgets.QMainWindow)
 
 
 def _add_unavailable_notice(core, widgets, body, layout, detail):
@@ -115,6 +117,14 @@ def _show_new(cmds, on_close):
         raise RuntimeError("An unowned Maya AI Assistant dock already exists.")
 
     class AssistantDock(widgets.QDockWidget):
+        view = None
+
+        def sizeHint(self):
+            hint = super().sizeHint()
+            if self.view is not None:
+                hint.setWidth(panel_sizes(self.logicalDpiX(), owner.width())[1])
+            return hint
+
         def closeEvent(self, event):
             super().closeEvent(event)
             if event.isAccepted():
@@ -127,7 +137,6 @@ def _show_new(cmds, on_close):
                 self.setObjectName("")
 
     dock = AssistantDock(TITLE, owner)
-    dock.view = None
     try:
         dock.setObjectName(DOCK)
         dock.setAttribute(core.Qt.WA_DeleteOnClose, True)
@@ -136,7 +145,7 @@ def _show_new(cmds, on_close):
         layout = widgets.QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
         try:
-            dock.view = surface.mount(body, layout)
+            dock.view = surface.mount(body, layout, timer_type=core.QTimer)
         except NotReady as exc:
             _add_unavailable_notice(core, widgets, body, layout, str(exc))
         except Exception:
@@ -150,6 +159,9 @@ def _show_new(cmds, on_close):
             )
         owner.addDockWidget(core.Qt.RightDockWidgetArea, dock)
         dock.show()
+        if dock.view is not None:
+            dock.view.host_shown()
+            fit_initial_panel(dock, owner, core)
         return dock
     except Exception:
         dock.close()
