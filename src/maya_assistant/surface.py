@@ -1,35 +1,37 @@
-"""The native surface is an unprivileged viewer. There is no Desktop/session bridge yet."""
+"""Mount the shared, verified surface inside Maya's owned Qt panel."""
 
-from .bundle import NotReady, packaged_entry
+from dcc_assistant_host.bundle import NotReady, packaged_entry
+from dcc_assistant_host.surface import AssistantSurface, create_child_view
+
+from .context import current_context
 
 
-def mount(parent, layout):
+def mount(parent, layout, timer_type=None):
     entry = packaged_entry()  # Resolve BEFORE importing Core (which loads native libraries).
     try:
-        from auroraview import create_webview
-        from auroraview_maya import register
+        from auroraview_maya import create_frontend
     except (ImportError, OSError) as exc:
-        raise NotReady("AuroraView Core and the approved Maya adapter must be installed.") from exc
+        raise NotReady("Install an AuroraView Maya adapter with create_frontend support.") from exc
 
-    register()
-    view = create_webview(
-        parent=parent,
-        title="Maya AI Assistant",
-        mode="child",
-        asset_root=str(entry.parent),
-        debug=False,
-        context_menu=False,
-        allow_file_protocol=False,
-        allow_new_window=False,
-        capture_file_drop=False,
-        window_api=False,
-    )
     try:
+        view = create_child_view(create_frontend, parent, entry, title="DCC Buddy for Maya")
+    except ImportError as exc:
+        raise NotReady(
+            "AuroraView's Qt backend requires QtPy and Maya's matching PySide binding."
+        ) from exc
+    panel = None
+    try:
+        panel = (
+            AssistantSurface(view, timer_type, read_context=current_context)
+            if timer_type is not None
+            else view
+        )
         layout.addWidget(view)
-        view.load_file(str(entry))  # Core maps beneath asset_root to its own local protocol.
         view.show()
-        return view
+        return panel
     except Exception:
-        view.close()
-        view.deleteLater()
+        try:
+            (panel if panel is not None else view).close()
+        finally:
+            view.deleteLater()
         raise

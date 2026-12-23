@@ -6,7 +6,8 @@ Maya must be able to import the plugin without creating windows or starting serv
 Prefer the public Maya instance accessor. Identity is an observation, not authorization.
 
 - `src/maya_assistant/host.py`: native menu, dock and disposal (Maya main thread only).
-- `bundle.py` and `tools/stage_web.py`: reviewed static release pin and offline packaging.
+- `bundle.py`: re-exports the reviewed static release pin from dcc-assistant-host.
+  Stage the web assets in that shared package before distributing it.
 - `surface.py`: opt in to AuroraView Maya; use Core's child WebView/asset protocol.
 - `context.py`: query this process only. Never read scene contents or raw credentials here.
 - Desktop/CueMesh own agent selection, scoped grants and session lifetime. Until a real

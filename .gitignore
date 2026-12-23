@@ -10,3 +10,4 @@ __pycache__/
 *.zip
 *.log
 src/maya_assistant/_web/
+src/maya_assistant/_native/

@@ -3,11 +3,12 @@
 import sys
 from dataclasses import dataclass
 from typing import Optional
-from uuid import UUID
+
+from dcc_assistant_host.context import SourceContext as HostContext
 
 
 @dataclass(frozen=True)
-class SourceContext:
+class SourceContext(HostContext):
     instance_id: Optional[str] = None
     source: str = "maya-panel"
     dcc: str = "maya"
@@ -20,11 +21,6 @@ def current_context() -> SourceContext:
     if not callable(getter):
         return SourceContext()
     try:
-        value = getter()
-        if isinstance(value, str):
-            identity = UUID(value)
-            if identity.int and str(identity) == value.lower():
-                return SourceContext(instance_id=str(identity))
+        return SourceContext(instance_id=getter())
     except (ValueError, TypeError, RuntimeError):
-        pass
-    return SourceContext()
+        return SourceContext()

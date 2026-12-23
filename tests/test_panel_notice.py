@@ -99,8 +99,14 @@ class TestNotice(unittest.TestCase):
                 self.assertIsNone(host._dock)
 
     def test_web_child_owns_its_chrome(self):
-        def mount(parent, layout):
-            child = QtWidgets.QWidget(parent)
+        def mount(parent, layout, *, timer_type):
+            self.assertIs(timer_type, QtCore.QTimer)
+
+            class TestSurface(QtWidgets.QWidget):
+                def host_shown(self):
+                    self.shown = True
+
+            child = TestSurface(parent)
             layout.addWidget(child)
             return child
 
@@ -108,6 +114,7 @@ class TestNotice(unittest.TestCase):
             dock = host._show_new(None, lambda _: None)
             try:
                 self.assertIsNotNone(dock.view)
+                self.assertTrue(dock.view.shown)
                 self.assertEqual(dock.widget().findChildren(QtWidgets.QLabel), [])
                 self.assertEqual(dock.widget().findChildren(QtWidgets.QAbstractButton), [])
             finally:

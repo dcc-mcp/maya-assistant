@@ -2,6 +2,9 @@
 
 import logging
 import threading
+import uuid
+
+from dcc_assistant_host.qt_layout import fit_initial_panel, panel_sizes
 
 from . import surface
 from .bundle import NotReady
@@ -9,9 +12,15 @@ from .context import current_context
 
 MENU = "dccMcpMayaAssistantMenu"
 DOCK = "dccMcpMayaAssistantDock"
-TITLE = "Maya AI Assistant"
+TITLE = "DCC Buddy for Maya"
+PARENT_MENU = "DccMcpMenu"
+PARENT_LABEL = "DCC Buddy"
+MENU_ITEM = "dccMcpAssistantOpenPanel"
+ITEM_LABEL = "Open Assistant"
+MENU_TAG = "dcc-buddy/assistant/menu"
 LOG = logging.getLogger(__name__)
 _menu = None
+_owned_item = None
 _dock = None
 
 
@@ -22,42 +31,89 @@ def _main_thread():
         raise RuntimeError("Maya AI Assistant must be called from Maya's UI thread.")
 
 
+def _is_own_item(cmds, item):
+    # Maya can serialize Python callbacks. A queryable docTag survives that
+    # conversion and distinguishes a replaced menu item from our contribution.
+    if not item or not cmds.menuItem(item["name"], exists=True):
+        return False
+    return cmds.menuItem(item["name"], query=True, docTag=True) == item["tag"]
+
+
+def _remove_contribution(cmds, menu, item):
+    if not _is_own_item(cmds, item):
+        return
+    cmds.deleteUI(item["name"], menuItem=True)
+    if menu == MENU and cmds.menu(MENU, exists=True):
+        if not cmds.menu(MENU, query=True, itemArray=True):
+            cmds.deleteUI(MENU, menu=True)
+
+
 def install_menu():
-    global _menu
+    global _menu, _owned_item
     _main_thread()
     from maya import cmds
 
     if cmds.about(batch=True):
         return
-    if _menu and cmds.menu(_menu, exists=True):
+    shared = cmds.menu(PARENT_MENU, exists=True) and (
+        cmds.menu(PARENT_MENU, query=True, label=True) == PARENT_LABEL
+    )
+    parent = PARENT_MENU if shared else MENU
+    if _menu == parent and _is_own_item(cmds, _owned_item):
         return
-    if cmds.menu(MENU, exists=True):
-        raise RuntimeError("An unowned Maya AI Assistant menu already exists.")
-    _menu = cmds.menu(MENU, label=TITLE, parent="MayaWindow", tearOff=False)
+    created = False
+    if not shared:
+        if cmds.menu(MENU, exists=True):
+            # A root we created earlier may have been preserved because a third
+            # party added children to it. Its docTag outlives our in-process
+            # state, so recognize it as ours and reuse it instead of rejecting
+            # it as unowned. An unrelated menu with the same name is still
+            # refused, and its children are never touched.
+            if cmds.menu(MENU, query=True, docTag=True) != MENU_TAG:
+                raise RuntimeError("An unowned Maya AI Assistant menu already exists.")
+        else:
+            cmds.menu(
+                MENU,
+                label=PARENT_LABEL,
+                parent="MayaWindow",
+                tearOff=False,
+                docTag=MENU_TAG,
+            )
+            created = True
+    tag = "dcc-buddy/assistant/" + uuid.uuid4().hex
     try:
-        cmds.menuItem(parent=_menu, label="Open Assistant", command=open_panel)
+        name = MENU_ITEM
+        if cmds.menuItem(name, exists=True):
+            name += "_" + uuid.uuid4().hex
+        item = cmds.menuItem(name, parent=parent, label=ITEM_LABEL, docTag=tag, command=open_panel)
     except Exception:
-        uninstall_menu()
+        if created:
+            cmds.deleteUI(MENU, menu=True)
         raise
+
+    # Install first so a failed migration leaves the independent menu working.
+    previous_menu, previous_item = _menu, _owned_item
+    _menu, _owned_item = parent, {"name": item, "tag": tag}
+    _remove_contribution(cmds, previous_menu, previous_item)
 
 
 def _qt_owner(cmds):
-    from maya.OpenMayaUI import MQtUtil
-
-    # Match Maya's actual Qt ABI, not whichever PySide happens to be importable.
+    # Select the PySide ABI supplied by this Maya before importing the adapter.
     major = str(cmds.about(qtVersion=True)).partition(".")[0]
     if major == "6":
         from PySide6 import QtCore, QtWidgets
-        from shiboken6 import wrapInstance
     elif major == "5":
         from PySide2 import QtCore, QtWidgets
-        from shiboken2 import wrapInstance
     else:
         raise RuntimeError("Unsupported Maya Qt version; expected Qt 5 or 6.")
-    ptr = MQtUtil.mainWindow()
-    if not ptr:
-        raise RuntimeError("Maya has no interactive main window.")
-    return QtCore, QtWidgets, wrapInstance(int(ptr), QtWidgets.QMainWindow)
+    try:
+        from auroraview_maya import get_maya_main_window, get_qt_binding
+    except (ImportError, OSError) as exc:
+        raise NotReady("Install AuroraView Maya and its matching Qt dependencies.") from exc
+    binding, api = get_qt_binding()
+    if (binding, api) != ("PySide6" if major == "6" else "PySide2", int(major)):
+        raise NotReady("AuroraView must use the PySide binding supplied by this Maya.")
+    return QtCore, QtWidgets, get_maya_main_window(base_type=QtWidgets.QMainWindow)
 
 
 def _add_unavailable_notice(core, widgets, body, layout, detail):
@@ -115,6 +171,14 @@ def _show_new(cmds, on_close):
         raise RuntimeError("An unowned Maya AI Assistant dock already exists.")
 
     class AssistantDock(widgets.QDockWidget):
+        view = None
+
+        def sizeHint(self):
+            hint = super().sizeHint()
+            if self.view is not None:
+                hint.setWidth(panel_sizes(self.logicalDpiX(), owner.width())[1])
+            return hint
+
         def closeEvent(self, event):
             super().closeEvent(event)
             if event.isAccepted():
@@ -127,7 +191,6 @@ def _show_new(cmds, on_close):
                 self.setObjectName("")
 
     dock = AssistantDock(TITLE, owner)
-    dock.view = None
     try:
         dock.setObjectName(DOCK)
         dock.setAttribute(core.Qt.WA_DeleteOnClose, True)
@@ -136,7 +199,7 @@ def _show_new(cmds, on_close):
         layout = widgets.QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
         try:
-            dock.view = surface.mount(body, layout)
+            dock.view = surface.mount(body, layout, timer_type=core.QTimer)
         except NotReady as exc:
             _add_unavailable_notice(core, widgets, body, layout, str(exc))
         except Exception:
@@ -150,6 +213,9 @@ def _show_new(cmds, on_close):
             )
         owner.addDockWidget(core.Qt.RightDockWidgetArea, dock)
         dock.show()
+        if dock.view is not None:
+            dock.view.host_shown()
+            fit_initial_panel(dock, owner, core)
         return dock
     except Exception:
         dock.close()
@@ -178,12 +244,11 @@ def open_panel(*_):
 
 
 def uninstall_menu():
-    global _menu
+    global _menu, _owned_item
     _main_thread()
     from maya import cmds
 
     if _dock is not None:
         _dock.close()
-    if _menu and cmds.menu(_menu, exists=True):
-        cmds.deleteUI(_menu, menu=True)
-    _menu = None
+    _remove_contribution(cmds, _menu, _owned_item)
+    _menu, _owned_item = None, None
