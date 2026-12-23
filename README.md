@@ -14,7 +14,7 @@ The host needs the following compatible components.
 
 | Component | Required capability |
 | --- | --- |
-| [AuroraView Maya](https://github.com/try-auroraview/auroraview-maya/pull/9) | `create_frontend` and a typed Maya main window. Use a build containing the linked change. |
+| [AuroraView Maya](https://github.com/try-auroraview/auroraview-maya/releases/tag/auroraview-maya-v0.1.1) | `auroraview-maya==0.1.1` provides `create_frontend` and a typed Maya main window. Use AuroraView Core 0.5.24 or later in the 0.5 series. |
 | [AuroraView Core](https://github.com/try-auroraview/auroraview) | QtWebView with child embedding, call dispatch and support for the current Maya Python and PySide ABI. Provide QtPy and the PySide version supplied by Maya. |
 | [DCC Assistant Host](https://github.com/dcc-mcp/dcc-assistant-host) | SDK 0.1.0 with the reviewed dcc-assistant assets staged into `dcc_assistant_host/_web`. A source-only wheel without assets leaves the chat unavailable. |
 | [DCC-MCP Maya](https://github.com/dcc-mcp/dcc-mcp-maya/pull/652) | Register this Maya process and expose `get_current_instance_id()` for its current sidecar. |
