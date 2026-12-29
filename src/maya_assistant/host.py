@@ -309,6 +309,7 @@ def _show_new(cmds, on_close):
             self.setAllowedAreas(core.Qt.LeftDockWidgetArea | core.Qt.RightDockWidgetArea)
             self._closed = False
             self._awaiting_ready = False
+            self._applying_layout = False
             self._phase = self._readback = None
             self._layout_timer = core.QTimer(self)
             self._layout_timer.setSingleShot(True)
@@ -349,6 +350,7 @@ def _show_new(cmds, on_close):
                 and (self._awaiting_ready or self._phase is not None)
                 and event.oldSize().width() >= 0
                 and event.oldSize() != event.size()
+                and not self._applying_layout
                 and widgets.QApplication.mouseButtons() & core.Qt.LeftButton
             ):
                 self._preserve_layout()
@@ -379,7 +381,11 @@ def _show_new(cmds, on_close):
                 return
             self._phase = self._readback = None
             if readback is None:
-                requested = _repair_layout(self, owner, core.Qt, phase)
+                self._applying_layout = True
+                try:
+                    requested = _repair_layout(self, owner, core.Qt, phase)
+                finally:
+                    self._applying_layout = False
                 if requested and not self._closed and self._phase is None:
                     self._phase, self._readback = phase, requested
                     self._layout_timer.start(_LAYOUT_DELAY_MS)

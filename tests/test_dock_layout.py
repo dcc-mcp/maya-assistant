@@ -461,6 +461,36 @@ class TestDockLayout(unittest.TestCase):
         self.assertFalse(dock.isFloating())
         self.assertEqual(dock.width(), 234)
 
+    def test_host_resize_while_left_button_held_preserves_ready_correction(self):
+        self.configure_display(3840, 240)
+        self.mount.return_value.loading = True
+        dock = host.open_panel()
+        dock.logicalDpiX = lambda: 240
+        dock.resize(212, 1500)
+
+        def host_resize(docks, sizes, orientation):
+            old = SimpleNamespace(width=lambda: docks[0].width())
+            docks[0].resize(sizes[0], docks[0].height())
+            docks[0].resizeEvent(
+                SimpleNamespace(
+                    oldSize=lambda: old,
+                    size=lambda: SimpleNamespace(width=lambda: sizes[0]),
+                )
+            )
+
+        self.owner.resizeDocks.side_effect = host_resize
+        self.widgets.QApplication.mouseButtons.return_value = QT.LeftButton
+        self.settle()
+        self.widgets.QApplication.mouseButtons.return_value = 0
+        self.assertEqual(dock.width(), 950)
+        self.assertTrue(dock._awaiting_ready)
+        self.mount.return_value.loading = False
+        self.ready_callback()
+        dock.resize(212, 1500)
+        self.settle()
+        self.assertEqual(dock.width(), 950)
+        self.assertEqual(self.owner.resizeDocks.call_count, 2)
+
     def test_redocked_while_loading_never_forces_the_new_side_or_width(self):
         dock = host.open_panel()
         self.settle()
