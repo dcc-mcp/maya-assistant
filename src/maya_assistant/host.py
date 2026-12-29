@@ -28,6 +28,7 @@ _last_layout = None
 # A title strip and one control need about 64 logical pixels. The SDK's
 # preferred reading width is intentionally not a minimum for an artist's dock.
 _STRIP_EXTENT = 64
+_MIN_USABLE_EXTENT = 160
 _LAYOUT_DELAY_MS = 100
 
 
@@ -225,8 +226,10 @@ def _remember_layout(dock, owner, qt):
 def _repair_layout(dock, owner, qt, verifying):
     """Return True only when a dock layout request needs one deferred readback."""
     width, height = dock.width(), dock.height()
-    threshold = _strip_extent(dock)
-    narrow, short = width < threshold, height < threshold
+    scale = max(1.0, dock.logicalDpiX() / 96.0)
+    width_threshold = max(_strip_extent(dock), round(_MIN_USABLE_EXTENT + 50 * (scale - 1)))
+    height_threshold = _strip_extent(dock)
+    narrow, short = width < width_threshold, height < height_threshold
     if not (narrow or short):
         return False
 
@@ -245,9 +248,9 @@ def _repair_layout(dock, owner, qt, verifying):
     if owner.dockWidgetArea(dock) not in (qt.LeftDockWidgetArea, qt.RightDockWidgetArea):
         owner.addDockWidget(qt.RightDockWidgetArea, dock)
     target_width, target_height = _preferred_size(dock, owner)
-    if dock.width() < threshold:
+    if dock.width() < width_threshold:
         owner.resizeDocks([dock], [target_width], qt.Horizontal)
-    if dock.height() < threshold:
+    if dock.height() < height_threshold:
         owner.resizeDocks([dock], [target_height], qt.Vertical)
     return True
 
