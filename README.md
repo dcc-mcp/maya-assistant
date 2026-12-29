@@ -16,7 +16,9 @@ The host needs the following compatible components.
 | --- | --- |
 | [AuroraView Maya](https://github.com/try-auroraview/auroraview-maya/releases/tag/auroraview-maya-v0.1.1) | `auroraview-maya==0.1.1` provides `create_frontend` and a typed Maya main window. Use AuroraView Core 0.5.24 or later in the 0.5 series. |
 | [AuroraView Core](https://github.com/try-auroraview/auroraview) | QtWebView with child embedding, call dispatch and support for the current Maya Python and PySide ABI. Provide QtPy and the PySide version supplied by Maya. |
-| [DCC Assistant Host](https://github.com/dcc-mcp/dcc-assistant-host) | SDK 0.1.0 with the reviewed dcc-assistant assets staged into `dcc_assistant_host/_web`. A source-only wheel without assets leaves the chat unavailable. |
+| [DCC Assistant Host](https://github.com/dcc-mcp/dcc-assistant-host) | Use the [linked kit](https://github.com/dcc-mcp/dcc-assistant-host/blob/f40925faa5a9187ce839379fbefe02f3c2213f60/docs/desktop-ui.md) with a matching Windows Desktop or a full kit with reviewed assets staged into `dcc_assistant_host/_web`. A source-only wheel does not install the UI. |
+
+Opening a linked panel requests Desktop once if its service is offline and the Windows handler is registered. The panel loads the verified page in place. Use `dcc-buddy://launch` to show Desktop explicitly. Set `DCC_BUDDY_LAUNCH_DESKTOP=0` in the Maya environment for manual startup. Quitting Desktop after connection leaves the Maya panel waiting for the next owner. No pending edit is resubmitted.
 | [DCC-MCP Maya](https://github.com/dcc-mcp/dcc-mcp-maya/pull/652) | Register this Maya process and expose `get_current_instance_id()` for its current sidecar. |
 | [DCC-MCP Core](https://github.com/dcc-mcp/dcc-mcp-core/pull/3080) | A build containing `deployment.confirm_sidecar_registration`. A version number alone does not guarantee this API. |
 | Local services | The shared DCC-MCP Gateway and a configured model provider. For this preview use an authenticated Claude Code installation. |
