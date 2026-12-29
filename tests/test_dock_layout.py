@@ -2,12 +2,17 @@
 
 import sys
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from dcc_assistant_host import desktop_ui, qt_assistant_panel  # noqa: E402
+from dcc_assistant_host import surface as shared  # noqa: E402
+
 from maya_assistant import host  # noqa: E402
+from maya_assistant.context import SourceContext  # noqa: E402
 
 QT = SimpleNamespace(
     LeftDockWidgetArea=1,
@@ -16,6 +21,7 @@ QT = SimpleNamespace(
     BottomDockWidgetArea=8,
     Horizontal="width",
     Vertical="height",
+    LeftButton=1,
     WA_DeleteOnClose=55,
 )
 
@@ -25,6 +31,9 @@ class FakeDock:
         self.area = QT.RightDockWidgetArea
         self.w, self.h = 320, 480
         self.floating = self.visible = False
+        self.topLevelChanged = Mock()
+        self.dockLocationChanged = Mock()
+        self.visibilityChanged = Mock()
         self.setAllowedAreas = Mock()
         self.setAttribute = Mock()
         self.setWidget = Mock()
@@ -62,6 +71,9 @@ class FakeDock:
     def resize(self, width, height):
         self.w, self.h = width, height
 
+    def resizeEvent(self, event):
+        pass
+
     def size(self):
         return self.w, self.h
 
@@ -85,19 +97,26 @@ class TestDockLayout(unittest.TestCase):
         self.owner.isMinimized.return_value = False
         self.owner.width.return_value = 1500
         self.owner.height.return_value = 1000
+        self.screen = self.owner.screen.return_value
+        self.screen.availableGeometry.return_value.width.return_value = 1920
+        self.screen.logicalDotsPerInchX.return_value = 96
+        self.screen.devicePixelRatio.return_value = 1
         self.owner.restoreDockWidget.return_value = False
         self.owner.dockWidgetArea.side_effect = lambda dock: dock.area
         self.owner.addDockWidget.side_effect = lambda area, dock: setattr(dock, "area", area)
         self.owner.resizeDocks.side_effect = self.resize
         self.core = SimpleNamespace(Qt=QT, QTimer=Mock())
-        widgets = Mock(QDockWidget=FakeDock)
-        self.mount = Mock(return_value=Mock())
+        self.widgets = Mock(QDockWidget=FakeDock)
+        self.widgets.QApplication.mouseButtons.return_value = 0
+        self.real_mount = qt_assistant_panel.linked_panel
+        pending = Mock(spec=["on_first_ready", "loading", "host_shown", "close"], loading=False)
+        self.mount = Mock(return_value=pending)
         for replacement in (
             patch.dict(sys.modules, maya=SimpleNamespace(cmds=self.cmds)),
             patch.object(host, "_dock", None),
             patch.object(host, "_last_layout", None),
-            patch.object(host, "_qt_owner", return_value=(self.core, widgets, self.owner)),
-            patch.object(host, "_mount_or_notice", self.mount),
+            patch.object(host, "_qt_owner", return_value=(self.core, self.widgets, self.owner)),
+            patch.object(qt_assistant_panel, "linked_panel", self.mount),
         ):
             replacement.start()
             self.addCleanup(replacement.stop)
@@ -120,9 +139,357 @@ class TestDockLayout(unittest.TestCase):
             timer.timeout.connect.call_args[0][0]()
         timer.start.assert_not_called()
 
-    def test_first_show_repairs_late_top_strip_including_notice(self):
-        self.mount.return_value = None
+    def configure_display(self, width, dpi, ratio=1):
+        self.owner.width.return_value = width
+        self.owner.height.return_value = round(width * 9 / 16)
+        self.screen.availableGeometry.return_value.width.return_value = width
+        self.screen.logicalDotsPerInchX.return_value = dpi
+        self.screen.devicePixelRatio.return_value = ratio
+
+    @property
+    def ready_callback(self):
+        return self.mount.return_value.on_first_ready.call_args[0][0]
+
+    def test_fresh_dock_prefers_readable_width_in_qt_coordinates(self):
+        for width, dpi, ratio, expected in (
+            (3840, 240, 1, 950),  # Unscaled Qt 5 widgets on a 250% screen.
+            (1536, 96, 2.5, 380),  # Qt has already converted physical pixels.
+            (1920, 144, 1, 570),
+            (960, 96, 1, 320),
+            (720, 96, 1, 260),
+        ):
+            with self.subTest(width=width, dpi=dpi, ratio=ratio):
+                self.configure_display(width, dpi, ratio)
+                dock = host.open_panel()
+                dock.logicalDpiX = lambda: dpi
+                dock.resize(212, 600)
+                self.settle()
+                self.assertEqual(dock.size(), (expected, 600))
+                self.owner.resizeDocks.assert_called_once_with([dock], [expected], QT.Horizontal)
+                self.assertFalse(dock.isFloating())
+                host.uninstall_menu()
+                self.owner.resizeDocks.reset_mock()
+                self.core.QTimer.return_value = Mock()
+
+    def test_default_is_requested_even_when_the_placeholder_is_above_minimum(self):
         dock = host.open_panel()
+        self.settle()
+        self.owner.resizeDocks.assert_called_once_with([dock], [380], QT.Horizontal)
+        self.assertEqual(dock.width(), 380)
+        dock.resize(210, 500)
+        host.open_panel()
+        self.settle()
+        self.assertEqual(dock.width(), 210)
+        self.owner.resizeDocks.assert_called_once()
+
+    def test_qt5_window_screen_limits_a_spanning_owner_and_supplies_child_dpi(self):
+        self.configure_display(2400, 240)
+        self.owner.width.return_value = 3840
+        self.owner.windowHandle.return_value.screen.return_value = self.screen
+        del self.owner.screen
+        dock = host.open_panel()
+        # The child still reports its placeholder DPI until it gets a native handle.
+        self.assertEqual(dock.logicalDpiX(), 96)
+        self.settle()
+        self.owner.resizeDocks.assert_called_once_with([dock], [800], QT.Horizontal)
+
+    def test_screen_change_during_readback_does_not_float_a_now_readable_dock(self):
+        self.configure_display(3840, 240)
+        self.owner.resizeDocks.side_effect = None
+        self.mount.return_value.loading = False
+        dock = host.open_panel()
+        dock.resize(212, 800)
+        check = self.core.QTimer.return_value.timeout.connect.call_args[0][0]
+        check()
+        self.configure_display(1536, 96, 2.5)
+        dock.resize(300, 600)
+        with patch.object(host, "fit_tool_window") as fit:
+            self.settle()
+            fit.assert_not_called()
+        self.assertFalse(dock.isFloating())
+        self.owner.resizeDocks.assert_called_once_with([dock], [950], QT.Horizontal)
+
+    def test_warm_page_coalesces_with_initial_sizing_and_accepts_the_minimum(self):
+        self.configure_display(3840, 240)
+        dock = host.open_panel()
+        dock.logicalDpiX = lambda: 240
+        self.ready_callback()
+        self.owner.resizeDocks.side_effect = lambda *_: dock.resize(650, 800)
+        self.settle()
+        self.owner.resizeDocks.assert_called_once_with([dock], [950], QT.Horizontal)
+        self.assertEqual(dock.width(), 650)
+        self.assertFalse(dock.isFloating())
+
+    def test_ready_recheck_survives_an_immediate_menu_click(self):
+        dock = host.open_panel()
+        self.settle()
+        self.owner.resizeDocks.reset_mock()
+        dock.resize(202, 800)
+        self.ready_callback()
+        self.assertIs(host.open_panel(), dock)
+        self.mount.return_value.on_first_ready.assert_called_once_with(dock.web_ready)
+        self.settle()
+        self.owner.resizeDocks.assert_called_once_with([dock], [380], QT.Horizontal)
+        self.mount.assert_called_once()
+
+    def test_ready_while_hidden_defers_one_repair_until_the_panel_is_visible(self):
+        dock = host.open_panel()
+        self.settle()
+        self.owner.resizeDocks.reset_mock()
+        dock.visible = False
+        dock.resize(212, 700)
+        self.ready_callback()
+        self.settle()
+        self.owner.resizeDocks.assert_not_called()
+        visible = dock.visibilityChanged.connect.call_args[0][0]
+        dock.visible = True
+        visible(True)
+        self.settle()
+        self.assertEqual(dock.width(), 380)
+        dock.resize(210, 700)
+        visible(True)
+        self.settle()
+        self.owner.resizeDocks.assert_called_once_with([dock], [380], QT.Horizontal)
+        self.assertEqual(dock.width(), 210)
+
+    def test_close_during_cold_start_cannot_rearm_the_dock_from_a_late_ready(self):
+        dock = host.open_panel()
+        ready = self.ready_callback
+        timer = self.core.QTimer.return_value
+        self.settle()
+        self.owner.resizeDocks.reset_mock()
+        dock.close()
+        ready()
+        dock.visibilityChanged.connect.call_args[0][0](True)
+        timer.start.assert_not_called()
+        self.owner.resizeDocks.assert_not_called()
+        self.mount.return_value.close.assert_called_once_with()
+
+    def test_web_ready_after_a_long_cold_start_repairs_only_once(self):
+        self.configure_display(3840, 240)
+        self.mount.return_value.loading = True
+        dock = host.open_panel()
+        dock.logicalDpiX = lambda: 240
+        dock.resize(212, 1600)
+        self.settle()
+        self.assertEqual(dock.width(), 950)
+        ready = self.ready_callback
+        self.assertEqual(
+            self.mount.return_value.method_calls,
+            [call.on_first_ready(dock.web_ready), call.host_shown()],
+        )
+        # Seven seconds later the feedback row disappears and Maya renegotiates.
+        self.mount.return_value.loading = False
+        ready()
+        dock.resize(212, 1600)
+        self.settle()
+        self.assertEqual(dock.size(), (950, 1600))
+        self.assertEqual(
+            self.owner.resizeDocks.call_args_list, [call([dock], [950], QT.Horizontal)] * 2
+        )
+        dock.resize(190, 1600)
+        ready()
+        self.settle()
+        self.assertEqual(dock.width(), 190)
+        self.assertEqual(self.owner.resizeDocks.call_count, 2)
+        self.mount.assert_called_once()
+        self.mount.return_value.host_shown.assert_called_once_with()
+
+    def test_legacy_linked_panel_finishes_the_first_pass_without_a_ready_hook(self):
+        self.configure_display(3840, 240)
+        pending = SimpleNamespace(loading=True, host_shown=Mock(), close=Mock())
+        self.mount.return_value = pending
+        dock = host.open_panel()
+        dock.resize(212, 1500)
+        self.settle()
+        self.assertEqual(dock.width(), 950)
+        self.assertFalse(dock._awaiting_ready)
+        pending.host_shown.assert_called_once_with()
+        dock.resize(212, 1500)
+        dock.web_ready()
+        self.settle()
+        self.owner.resizeDocks.assert_called_once_with([dock], [950], QT.Horizontal)
+        dock.close()
+        pending.close.assert_called_once_with()
+
+    def test_noncallable_hook_does_not_defer_the_first_floating_fallback(self):
+        self.mount.return_value.on_first_ready = None
+        self.mount.return_value.loading = True
+        self.owner.resizeDocks.side_effect = None
+        dock = host.open_panel()
+        dock.resize(212, 800)
+        with patch.object(host, "fit_tool_window") as fit:
+            self.settle()
+            fit.assert_called_once_with(dock, self.owner)
+        self.assertFalse(dock._awaiting_ready)
+        self.assertTrue(dock.isFloating())
+
+    def test_linked_sdk_removes_feedback_after_seven_seconds_before_readback(self):
+        # Exercise both SDK surfaces and their real timer callbacks without a native view.
+        self.configure_display(3840, 240)
+        self.mount.side_effect = self.real_mount
+        layout_timer, loader_timer, child_timer = self.core.QTimer.return_value, Mock(), Mock()
+        self.core.QTimer.side_effect = [layout_timer, loader_timer, child_timer]
+        self.widgets.QWidget.return_value.isVisible.return_value = True
+        qt = SimpleNamespace(QtCore=Mock(), QtWidgets=self.widgets)
+        qt.QtCore.QLocale.system.return_value.name.return_value = "en_US"
+        entry = Future()
+        view = Mock(is_loading=False, is_alive=True, current_url="")
+        view.isVisible.return_value = True
+        context = SourceContext("f264bca6-f71e-4742-b9d3-8b96c5357bb7")
+        with patch.dict(sys.modules, qtpy=qt), patch.object(
+            desktop_ui, "is_linked", return_value=True
+        ), patch.object(desktop_ui, "LinkedPage") as page, patch.object(
+            host.surface, "current_context", return_value=context
+        ), patch.object(host.surface, "_maya_frontend") as factory, patch.object(
+            shared, "DesktopSession"
+        ) as session, patch.object(shared, "WebBridge") as bridge, patch.object(
+            shared, "monotonic", return_value=0
+        ) as clock:
+            page.return_value.submit.return_value = entry
+            factory.return_value.return_value = view
+            bridge.return_value.document_ready = False
+            dock = host.open_panel()
+            self.addCleanup(dock.close)
+            dock.logicalDpiX = lambda: 240
+            dock.resize(212, 1500)
+            poll = loader_timer.timeout.connect.call_args[0][0]
+            poll()
+            self.settle()
+            self.assertEqual(dock.width(), 950)
+            self.owner.resizeDocks.reset_mock()
+            factory.assert_not_called()
+
+            clock.return_value = 7
+            entry.set_result(Path("verified/index.html"))
+            poll()
+            child_timer.timeout.connect.call_args[0][0]()
+            poll()
+            self.assertTrue(dock.view.loading)
+            layout_timer.start.assert_not_called()
+            # A delayed handshake can finish well after the native QWidget was shown.
+            order = []
+
+            def remove_feedback(_):
+                order.append("removed")
+                dock.resize(212, 1500)
+
+            self.widgets.QVBoxLayout.return_value.removeItem.side_effect = remove_feedback
+            layout_timer.start.side_effect = lambda _: order.append("scheduled")
+            bridge.return_value.document_ready = True
+            clock.return_value = 8
+            poll()
+            self.assertFalse(dock.view.loading)
+            self.assertEqual(dock.width(), 212)
+            self.owner.resizeDocks.assert_not_called()
+            if not callable(getattr(shared.LinkedSurface, "on_first_ready", None)):
+                self.assertEqual(order, ["removed"])
+                self.assertFalse(dock._awaiting_ready)
+                return
+            self.assertEqual(order, ["removed", "scheduled"])
+            self.settle()
+            self.assertEqual(dock.size(), (950, 1500))
+            self.owner.resizeDocks.assert_called_once_with([dock], [950], QT.Horizontal)
+            factory.return_value.assert_called_once()
+            view.show.assert_called_once_with()
+            bridge.return_value.install.assert_called_once_with()
+            session.assert_called_once()
+            self.mount.assert_called_once()
+
+    def test_new_dock_defers_floating_until_the_real_view_still_cannot_fit(self):
+        self.configure_display(3840, 240)
+        self.mount.return_value.loading = True
+        self.owner.resizeDocks.side_effect = None
+        dock = host.open_panel()
+        dock.logicalDpiX = lambda: 240
+        dock.resize(212, 1500)
+        with patch.object(host, "fit_tool_window") as fit:
+            self.settle()
+            self.assertFalse(dock.isFloating())
+            self.mount.return_value.loading = False
+            self.ready_callback()
+            self.settle()
+            self.assertTrue(dock.isFloating())
+            fit.assert_called_once_with(dock, self.owner)
+        self.assertEqual(self.owner.resizeDocks.call_count, 2)
+        self.mount.assert_called_once()
+
+    def test_manual_splitter_resize_during_loading_cancels_late_correction(self):
+        dock = host.open_panel()
+        self.settle()
+        self.owner.resizeDocks.reset_mock()
+        self.widgets.QApplication.mouseButtons.return_value = QT.LeftButton
+        dock.resize(205, 480)
+        event = SimpleNamespace(
+            oldSize=lambda: SimpleNamespace(width=lambda: 380),
+            size=lambda: SimpleNamespace(width=lambda: 205),
+        )
+        dock.resizeEvent(event)
+        self.widgets.QApplication.mouseButtons.return_value = 0
+        self.ready_callback()
+        self.settle()
+        self.owner.resizeDocks.assert_not_called()
+        self.assertEqual(dock.size(), (205, 480))
+        self.assertFalse(dock.floating)
+
+    def test_drag_between_ready_request_and_readback_cancels_floating(self):
+        dock = host.open_panel()
+        self.settle()
+        self.owner.resizeDocks.side_effect = None
+        dock.resize(212, 480)
+        self.ready_callback()
+        check = self.core.QTimer.return_value.timeout.connect.call_args[0][0]
+        check()
+        self.widgets.QApplication.mouseButtons.return_value = QT.LeftButton
+        dock.resize(234, 480)
+        dock.resizeEvent(
+            SimpleNamespace(
+                oldSize=lambda: SimpleNamespace(width=lambda: 212),
+                size=lambda: SimpleNamespace(width=lambda: 234),
+            )
+        )
+        self.widgets.QApplication.mouseButtons.return_value = 0
+        check()  # A timer already in the event queue is harmless.
+        self.assertFalse(dock.isFloating())
+        self.assertEqual(dock.width(), 234)
+
+    def test_redocked_while_loading_never_forces_the_new_side_or_width(self):
+        dock = host.open_panel()
+        self.settle()
+        self.owner.resizeDocks.reset_mock()
+        dock.area, dock.w = QT.LeftDockWidgetArea, 205
+        dock.dockLocationChanged.connect.call_args[0][0](dock.area)
+        self.ready_callback()
+        self.settle()
+        self.owner.resizeDocks.assert_not_called()
+        self.assertEqual((dock.area, dock.w), (QT.LeftDockWidgetArea, 205))
+
+    def test_restored_or_floated_dock_ignores_late_ready_and_close(self):
+        self.owner.restoreDockWidget.return_value = True
+        dock = host.open_panel()
+        dock.resize(212, 800)
+        self.settle()
+        ready = self.ready_callback
+        ready()
+        self.settle()
+        self.owner.resizeDocks.assert_not_called()
+        host.uninstall_menu()
+        self.owner.restoreDockWidget.return_value = False
+        self.core.QTimer.return_value = Mock()
+        other = host.open_panel()
+        other.setFloating(True)
+        other.resize(215, 800)
+        ready()
+        self.ready_callback()
+        self.settle()
+        self.assertTrue(other.isFloating())
+        self.assertEqual(other.size(), (215, 800))
+        self.owner.resizeDocks.assert_not_called()
+        other.move.assert_not_called()
+
+    def test_first_show_repairs_late_top_strip_including_notice(self):
+        with patch.object(host, "_mount_or_notice", return_value=None):
+            dock = host.open_panel()
         dock.area, dock.h = QT.TopDockWidgetArea, 17
         self.settle()
         dock.setAllowedAreas.assert_called_with(QT.LeftDockWidgetArea | QT.RightDockWidgetArea)
@@ -216,8 +583,9 @@ class TestDockLayout(unittest.TestCase):
         other = host.open_panel()
         self.assertIsNot(other, dock)
         queued()
-        self.settle()
         self.owner.resizeDocks.assert_not_called()
+        self.settle()
+        self.owner.resizeDocks.assert_called_once_with([other], [380], QT.Horizontal)
         self.assertEqual(other.h, 480)
 
     def test_a_disappearing_owner_cannot_block_view_disposal(self):

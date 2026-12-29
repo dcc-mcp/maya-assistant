@@ -33,7 +33,8 @@ def _diagnose(error, locale):
     return text("failed", locale)
 
 
-def mount(parent, layout, timer_type=None):
+def mount(parent, layout, timer_type=None, *, on_ready=None):
+    """Register the dock's optional layout check before the linked panel is shown."""
     if timer_type is not None:
         from dcc_assistant_host import qt_assistant_panel
 
@@ -52,6 +53,9 @@ def mount(parent, layout, timer_type=None):
                     diagnose=_diagnose,
                 )
             if pending is not None:
+                register = getattr(pending, "on_first_ready", None)
+                if on_ready is not None and callable(register):
+                    register(on_ready)
                 return pending
     try:
         entry = packaged_entry()  # Verify before importing Core or any native libraries.

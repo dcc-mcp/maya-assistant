@@ -38,6 +38,12 @@ plugin = cmds.loadPlugin(str(plugin_path()), quiet=True)[0]
 open_panel()  # Focuses the current dock when it is already open.
 ```
 
+The first dock requests a reading width of roughly 380 logical pixels within
+the available host space. On a linked install, the SDK can notify Maya once
+the first document has replaced the startup controls. Maya then checks for
+a squeezed layout and can float the same panel if its dock cannot be enlarged.
+Moving or resizing the dock takes precedence. Reconnecting does not resize it.
+
 When finished, use `cmds.unloadPlugin(plugin)`. This closes the dock, releases the bridge and removes the plug-in's menu. The DCC-MCP adapter has its own lifetime. Do not change an existing studio startup script to test the preview.
 
 ## Ownership and verification

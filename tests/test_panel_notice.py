@@ -104,8 +104,9 @@ class TestNotice(unittest.TestCase):
                 self.assertIsNone(host._dock)
 
     def test_web_child_owns_its_chrome(self):
-        def mount(parent, layout, *, timer_type):
+        def mount(parent, layout, *, timer_type, on_ready):
             self.assertIs(timer_type, QtCore.QTimer)
+            self.assertTrue(callable(on_ready))
 
             class TestSurface(QtWidgets.QWidget):
                 def host_shown(self):
