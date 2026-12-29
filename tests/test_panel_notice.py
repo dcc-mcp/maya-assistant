@@ -39,7 +39,9 @@ class TestNotice(unittest.TestCase):
 
     def test_details_are_keyboard_operable_and_not_a_connection_action(self):
         identity = "e10134ef-04ac-4602-98d2-351b4e50d2e5"
-        with patch.object(host.surface, "mount", side_effect=NotReady("Web app not installed.")):
+        with patch.object(
+            host.surface, "packaged_entry", side_effect=NotReady("private path")
+        ), patch.dict(os.environ, MAYA_UI_LANGUAGE="en_US"):
             with patch.object(
                 host, "current_context", return_value=SourceContext(identity)
             ) as read:
@@ -51,7 +53,10 @@ class TestNotice(unittest.TestCase):
                     self.assertEqual([b.text() for b in buttons], ["Connection details"])
                     self.assertEqual(
                         [label.text() for label in labels if label.isVisible()],
-                        ["Chat unavailable", "Web app not installed."],
+                        [
+                            "Chat unavailable",
+                            "DCC Buddy could not verify the web files. Check the installed kit.",
+                        ],
                     )
                     read.assert_not_called()
                     button = buttons[0]
@@ -99,8 +104,14 @@ class TestNotice(unittest.TestCase):
                 self.assertIsNone(host._dock)
 
     def test_web_child_owns_its_chrome(self):
-        def mount(parent, layout):
-            child = QtWidgets.QWidget(parent)
+        def mount(parent, layout, *, timer_type):
+            self.assertIs(timer_type, QtCore.QTimer)
+
+            class TestSurface(QtWidgets.QWidget):
+                def host_shown(self):
+                    self.shown = True
+
+            child = TestSurface(parent)
             layout.addWidget(child)
             return child
 
@@ -108,6 +119,7 @@ class TestNotice(unittest.TestCase):
             dock = host._show_new(None, lambda _: None)
             try:
                 self.assertIsNotNone(dock.view)
+                self.assertTrue(dock.view.shown)
                 self.assertEqual(dock.widget().findChildren(QtWidgets.QLabel), [])
                 self.assertEqual(dock.widget().findChildren(QtWidgets.QAbstractButton), [])
             finally:

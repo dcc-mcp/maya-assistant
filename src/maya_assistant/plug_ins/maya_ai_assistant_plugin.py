@@ -8,7 +8,7 @@ def maya_useNewAPI():
 def initializePlugin(plugin):
     from maya.api.OpenMaya import MFnPlugin
 
-    MFnPlugin(plugin, "DCC-MCP", "0.0.1.dev0", "Any")
+    MFnPlugin(plugin, "DCC-MCP", "0.1.0", "Any")
     from maya_assistant.host import install_menu
 
     install_menu()

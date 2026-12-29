@@ -1,35 +1,81 @@
-"""The native surface is an unprivileged viewer. There is no Desktop/session bridge yet."""
+"""Mount the shared, verified surface inside Maya's owned Qt panel."""
 
-from .bundle import NotReady, packaged_entry
+import sys
+from functools import partial
+
+from dcc_assistant_host.bundle import NotReady, packaged_entry
+from dcc_assistant_host.surface import AssistantSurface, create_child_view
+
+from .context import current_context
+from .diagnostics import PanelUnavailable, adapter_errors, language, text
 
 
-def mount(parent, layout):
-    entry = packaged_entry()  # Resolve BEFORE importing Core (which loads native libraries).
+def _maya_frontend():
+    """Check the public Core exports used by auroraview-maya before registration."""
+    import auroraview_maya
+
+    factory = getattr(auroraview_maya, "create_frontend", None)
+    if not callable(factory):
+        raise PanelUnavailable("adapter")
+
+    from auroraview import adapter
+
+    if not callable(getattr(adapter, "register_host_package", None)) or not callable(
+        getattr(adapter, "QtHostAdapterMixin", None)
+    ):
+        raise PanelUnavailable("core")
+    return factory
+
+
+def _diagnose(error, locale):
+    if isinstance(error, PanelUnavailable):
+        return text(error.code, locale)
+    return text("failed", locale)
+
+
+def mount(parent, layout, timer_type=None):
+    if timer_type is not None:
+        from dcc_assistant_host import qt_assistant_panel
+
+        # Older complete kits have no linked mode and can still mount offline.
+        linked_panel = getattr(qt_assistant_panel, "linked_panel", None)
+
+        if callable(linked_panel):
+            with adapter_errors():
+                pending = linked_panel(
+                    parent,
+                    layout,
+                    timer_type,
+                    current_context,
+                    partial(_mount_verified, parent, layout, timer_type),
+                    language=language(sys.modules.get("maya.cmds")),
+                    diagnose=_diagnose,
+                )
+            if pending is not None:
+                return pending
     try:
-        from auroraview import create_webview
-        from auroraview_maya import register
-    except (ImportError, OSError) as exc:
-        raise NotReady("AuroraView Core and the approved Maya adapter must be installed.") from exc
+        entry = packaged_entry()  # Verify before importing Core or any native libraries.
+    except NotReady:
+        raise PanelUnavailable("bundle") from None
+    return _mount_verified(parent, layout, timer_type, entry)
 
-    register()
-    view = create_webview(
-        parent=parent,
-        title="Maya AI Assistant",
-        mode="child",
-        asset_root=str(entry.parent),
-        debug=False,
-        context_menu=False,
-        allow_file_protocol=False,
-        allow_new_window=False,
-        capture_file_drop=False,
-        window_api=False,
-    )
+
+def _mount_verified(parent, layout, timer_type, entry):
+    with adapter_errors():
+        view = create_child_view(_maya_frontend(), parent, entry, title="DCC Buddy for Maya")
+    panel = None
     try:
+        panel = (
+            AssistantSurface(view, timer_type, read_context=current_context)
+            if timer_type is not None
+            else view
+        )
         layout.addWidget(view)
-        view.load_file(str(entry))  # Core maps beneath asset_root to its own local protocol.
         view.show()
-        return view
+        return panel
     except Exception:
-        view.close()
-        view.deleteLater()
+        try:
+            (panel if panel is not None else view).close()
+        finally:
+            view.deleteLater()
         raise
