@@ -16,7 +16,9 @@ The host needs the following compatible components.
 | --- | --- |
 | [AuroraView Maya](https://github.com/try-auroraview/auroraview-maya/releases/tag/auroraview-maya-v0.1.1) | `auroraview-maya==0.1.1` provides `create_frontend` and a typed Maya main window. Use AuroraView Core 0.5.24 or later in the 0.5 series. |
 | [AuroraView Core](https://github.com/try-auroraview/auroraview) | QtWebView with child embedding, call dispatch and support for the current Maya Python and PySide ABI. Provide QtPy and the PySide version supplied by Maya. |
-| [DCC Assistant Host](https://github.com/dcc-mcp/dcc-assistant-host) | SDK 0.1.0 with the reviewed dcc-assistant assets staged into `dcc_assistant_host/_web`. A source-only wheel without assets leaves the chat unavailable. |
+| [DCC Assistant Host](https://github.com/dcc-mcp/dcc-assistant-host) | Use the [linked kit](https://github.com/dcc-mcp/dcc-assistant-host/blob/f40925faa5a9187ce839379fbefe02f3c2213f60/docs/desktop-ui.md) with a matching Windows Desktop or a full kit with reviewed assets staged into `dcc_assistant_host/_web`. A source-only wheel does not install the UI. |
+
+Opening a linked panel requests Desktop once if its service is offline and the Windows handler is registered. The panel loads the verified page in place. Use `dcc-buddy://launch` to show Desktop explicitly. Set `DCC_BUDDY_LAUNCH_DESKTOP=0` in the Maya environment for manual startup. Quitting Desktop after connection leaves the Maya panel waiting for the next owner. No pending edit is resubmitted.
 | [DCC-MCP Maya](https://github.com/dcc-mcp/dcc-mcp-maya/pull/652) | Register this Maya process and expose `get_current_instance_id()` for its current sidecar. |
 | [DCC-MCP Core](https://github.com/dcc-mcp/dcc-mcp-core/pull/3080) | A build containing `deployment.confirm_sidecar_registration`. A version number alone does not guarantee this API. |
 | Local services | The shared DCC-MCP Gateway and a configured model provider. For this preview use an authenticated Claude Code installation. |
@@ -43,6 +45,21 @@ When finished, use `cmds.unloadPlugin(plugin)`. This closes the dock, releases t
 The Maya adapter owns thread selection, main-window wrapping and WebView construction. The plug-in owns the dock and current Maya registration reader. The SDK verifies the web files, waits for document readiness and keeps credentials out of JavaScript. Desktop or the DCC Buddy service verifies the native caller's PID, user and full instance UUID. A stopped, unconfirmed or replaced adapter cannot redirect this conversation to another editor.
 
 Batch Maya does not create a menu or panel. A host with the wrong Qt ABI fails before creating a WebView. With the native dependencies installed but the web bundle missing, the dock shows diagnostics. A valid web bundle without a registration stays unbound.
+
+## When a panel cannot open
+
+If QtPy and Maya's PySide load but the panel reports an incompatible Core, check the
+**public** `auroraview.adapter` exports `register_host_package` and `QtHostAdapterMixin`.
+Both are required by `auroraview-maya==0.1.1`. A copy in an internal module does not
+satisfy that contract. Use an AuroraView Core build in `>=0.5.24,<0.6.0` matching
+Maya's Python ABI. For Maya 2022 on Windows use the CPython 3.7 x64 wheel. Check
+the active Python search order before changing dependencies. Save your work before
+restarting Maya with the corrected environment.
+
+The [diagnostic guide](docs/maya-panel-diagnostics.md) distinguishes a missing
+adapter, an incompatible Core, Qt binding errors and web package verification.
+The existing notice follows Maya's UI language in English, Chinese and Japanese.
+It never displays the native exception or its local module paths.
 
 ## Development
 
