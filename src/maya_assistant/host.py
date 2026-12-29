@@ -3,6 +3,7 @@
 import logging
 import threading
 import uuid
+from enum import Enum
 from typing import NamedTuple
 
 from dcc_assistant_host.qt_layout import fit_tool_window, panel_sizes
@@ -28,8 +29,13 @@ _last_layout = None
 # A title strip and one control need about 64 logical pixels. The SDK's
 # preferred reading width is intentionally not a minimum for an artist's dock.
 _STRIP_EXTENT = 64
-_MIN_USABLE_EXTENT = 160
 _LAYOUT_DELAY_MS = 100
+
+
+class _LayoutPass(Enum):
+    FIRST = "first"
+    READY = "ready"
+    PRESERVE = "preserve"
 
 
 class _DockLayout(NamedTuple):
@@ -183,9 +189,9 @@ def _add_unavailable_notice(core, widgets, body, layout, code, lang):
     toggle.toggled.connect(show_details)
 
 
-def _mount_or_notice(cmds, core, widgets, body, layout):
+def _mount_or_notice(cmds, core, widgets, body, layout, *, on_ready=None):
     try:
-        return surface.mount(body, layout, timer_type=core.QTimer)
+        return surface.mount(body, layout, timer_type=core.QTimer, on_ready=on_ready)
     except PanelUnavailable as exc:
         code = exc.code
     except Exception:
@@ -196,9 +202,26 @@ def _mount_or_notice(cmds, core, widgets, body, layout):
     return None
 
 
-def _preferred_size(dock, owner):
-    minimum, width = panel_sizes(dock.logicalDpiX(), owner.width())
-    return width, min(2 * minimum, max(minimum, owner.height() // 2))
+def _panel_widths(dock, owner):
+    """Measure in the same coordinates as QMainWindow.resizeDocks."""
+    width = owner.width()
+    dpi = dock.logicalDpiX()
+    # Older Maya Qt builds expose the screen only on the top-level QWindow.
+    window = owner if hasattr(owner, "screen") else owner.windowHandle()
+    screen = window.screen() if window is not None else None
+    if screen is not None:
+        available = screen.availableGeometry().width()
+        if available > 0:
+            width = min(width, available)
+        # A new child may still report 96 DPI on an unscaled, high-DPI Qt 5
+        # screen. Scaled Qt coordinates already include the device ratio.
+        if screen.devicePixelRatio() == 1:
+            dpi = max(dpi, screen.logicalDotsPerInchX())
+    return panel_sizes(dpi, width)
+
+
+def _preferred_height(minimum, owner):
+    return min(2 * minimum, max(minimum, owner.height() // 2))
 
 
 def _strip_extent(dock):
@@ -223,36 +246,53 @@ def _remember_layout(dock, owner, qt):
         return
 
 
-def _repair_layout(dock, owner, qt, verifying):
-    """Return True only when a dock layout request needs one deferred readback."""
+def _repair_layout(dock, owner, qt, phase):
+    """Request space only for this dock. Remember which axes need a readback."""
     width, height = dock.width(), dock.height()
-    scale = max(1.0, dock.logicalDpiX() / 96.0)
-    width_threshold = max(_strip_extent(dock), round(_MIN_USABLE_EXTENT + 50 * (scale - 1)))
-    height_threshold = _strip_extent(dock)
-    narrow, short = width < width_threshold, height < height_threshold
-    if not (narrow or short):
-        return False
-
-    if dock.isFloating():
-        target_width, target_height = _preferred_size(dock, owner)
-        dock.resize(target_width if narrow else width, target_height if short else height)
-        return False
-    if verifying:
-        # Maya's splitters could not make room. Keep this same view and bridge.
-        dock.setFloating(True)
-        fit_tool_window(dock, owner)
-        return False
+    strip = _strip_extent(dock)
+    floating = dock.isFloating()
+    if floating and phase is not _LayoutPass.PRESERVE:
+        return None
+    if phase is _LayoutPass.PRESERVE and min(width, height) >= strip:
+        return None
+    minimum, preferred = _panel_widths(dock, owner)
+    floor = strip if phase is _LayoutPass.PRESERVE else minimum
+    short = height < strip
+    # Give a new panel the reading width once. After that accept any usable
+    # width, including a smaller allocation from Maya's splitters.
+    target = preferred if phase is _LayoutPass.FIRST and not short else floor
+    if width >= target and not short:
+        return None
+    if floating:
+        dock.resize(
+            preferred if width < floor else width,
+            _preferred_height(minimum, owner) if short else height,
+        )
+        return None
 
     # A workspace restored from an older version can still have a top strip.
     # Moving it to a side may itself fix one or both dimensions.
     if owner.dockWidgetArea(dock) not in (qt.LeftDockWidgetArea, qt.RightDockWidgetArea):
         owner.addDockWidget(qt.RightDockWidgetArea, dock)
-    target_width, target_height = _preferred_size(dock, owner)
-    if dock.width() < width_threshold:
-        owner.resizeDocks([dock], [target_width], qt.Horizontal)
-    if dock.height() < height_threshold:
-        owner.resizeDocks([dock], [target_height], qt.Vertical)
-    return True
+    requested = set()
+    if dock.width() < target:
+        owner.resizeDocks([dock], [preferred], qt.Horizontal)
+        requested.add(qt.Horizontal)
+    if dock.height() < strip:
+        owner.resizeDocks([dock], [_preferred_height(minimum, owner)], qt.Vertical)
+        requested.add(qt.Vertical)
+    return requested
+
+
+def _still_squeezed(dock, owner, qt, phase, requested):
+    # The owner can cross screens while Maya is redistributing splitter space.
+    strip = _strip_extent(dock)
+    if qt.Vertical in requested and dock.height() < strip:
+        return True
+    if qt.Horizontal not in requested:
+        return False
+    minimum = strip if phase is _LayoutPass.PRESERVE else _panel_widths(dock, owner)[0]
+    return dock.width() < minimum
 
 
 def _show_new(cmds, on_close):
@@ -268,6 +308,9 @@ def _show_new(cmds, on_close):
             super().__init__(TITLE, owner)
             self.setAllowedAreas(core.Qt.LeftDockWidgetArea | core.Qt.RightDockWidgetArea)
             self._closed = False
+            self._awaiting_ready = False
+            self._applying_layout = False
+            self._phase = self._readback = None
             self._layout_timer = core.QTimer(self)
             self._layout_timer.setSingleShot(True)
             self._layout_timer.timeout.connect(self._check_layout)
@@ -277,29 +320,94 @@ def _show_new(cmds, on_close):
                 return self.reopen_size
             hint = super().sizeHint()
             if self.view is not None:
-                width, height = _preferred_size(self, owner)
+                minimum, width = _panel_widths(self, owner)
                 hint.setWidth(width)
                 if hint.height() < _strip_extent(self):
-                    hint.setHeight(height)
+                    hint.setHeight(_preferred_height(minimum, owner))
             return hint
 
-        def request_layout_check(self):
-            # Reopening also rechecks an already visible dock. A single owned
-            # timer coalesces menu clicks and lets Maya finish its layout first.
-            self._verifying = False
+        def begin_layout(self, fresh):
+            if fresh and self.view is not None and not self.isFloating():
+                # Older linked panels expose loading but cannot notify the dock.
+                self._awaiting_ready = callable(getattr(self.view, "on_first_ready", None))
+                self.topLevelChanged.connect(self._preserve_layout)
+                self.dockLocationChanged.connect(self._preserve_layout)
+                self.visibilityChanged.connect(self._resume_layout)
+                self.request_layout_check(_LayoutPass.FIRST)
+            else:
+                self.request_layout_check()
+
+        def _preserve_layout(self, *_):
+            self._awaiting_ready = False
+            if self._phase is not None:
+                self._phase = self._readback = None
+                self._layout_timer.stop()
+
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            if (
+                not self._closed
+                and (self._awaiting_ready or self._phase is not None)
+                and event.oldSize().width() >= 0
+                and event.oldSize() != event.size()
+                and not self._applying_layout
+                and widgets.QApplication.mouseButtons() & core.Qt.LeftButton
+            ):
+                self._preserve_layout()
+
+        def web_ready(self):
+            if self._closed or not self._awaiting_ready:
+                return
+            self._awaiting_ready = False
+            # A cache hit may finish before the first layout pass.
+            initial = self._phase is _LayoutPass.FIRST and self._readback is None
+            self.request_layout_check(_LayoutPass.FIRST if initial else _LayoutPass.READY)
+
+        def request_layout_check(self, phase=_LayoutPass.PRESERVE):
+            if self._closed:
+                return
+            # Raising the panel must not supersede its final startup check.
+            if phase is not _LayoutPass.PRESERVE or self._phase is not _LayoutPass.READY:
+                self._phase, self._readback = phase, None
             self._layout_timer.start(_LAYOUT_DELAY_MS)
 
-        def _check_layout(self):
-            if self._closed or not self.isVisible() or owner.isMinimized():
-                return
-            if _repair_layout(self, owner, core.Qt, self._verifying):
-                self._verifying = True
+        def _resume_layout(self, visible):
+            if visible and not self._closed and self._phase is not None:
                 self._layout_timer.start(_LAYOUT_DELAY_MS)
+
+        def _check_layout(self):
+            phase, readback = self._phase, self._readback
+            if self._closed or phase is None or not self.isVisible() or owner.isMinimized():
+                return
+            self._phase = self._readback = None
+            if readback is None:
+                self._applying_layout = True
+                try:
+                    requested = _repair_layout(self, owner, core.Qt, phase)
+                finally:
+                    self._applying_layout = False
+                if requested and not self._closed and self._phase is None:
+                    self._phase, self._readback = phase, requested
+                    self._layout_timer.start(_LAYOUT_DELAY_MS)
+                return
+            if self.isFloating() or not _still_squeezed(self, owner, core.Qt, phase, readback):
+                return
+            if (
+                phase is _LayoutPass.FIRST
+                and self._awaiting_ready
+                and getattr(self.view, "loading", False) is True
+            ):
+                return  # The temporary controls have not given way to the WebView yet.
+            self.setFloating(True)
+            if not self._closed and self.isFloating():
+                fit_tool_window(self, owner)
 
         def closeEvent(self, event):
             super().closeEvent(event)
             if event.isAccepted():
                 self._closed = True
+                self._awaiting_ready = False
+                self._phase = self._readback = None
                 self._layout_timer.stop()
                 _remember_layout(self, owner, core.Qt)
                 if self.view is not None:
@@ -318,8 +426,9 @@ def _show_new(cmds, on_close):
         dock.setWidget(body)
         layout = widgets.QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
-        dock.view = _mount_or_notice(cmds, core, widgets, body, layout)
-        if not owner.restoreDockWidget(dock):
+        dock.view = _mount_or_notice(cmds, core, widgets, body, layout, on_ready=dock.web_ready)
+        restored = owner.restoreDockWidget(dock)
+        if not restored:
             # WA_DeleteOnClose can leave no Qt placeholder on an immediate reopen.
             previous = _last_layout
             if previous:
@@ -329,9 +438,9 @@ def _show_new(cmds, on_close):
                 dock.setFloating(True)
                 dock.restoreGeometry(previous.floating_geometry)
         dock.show()
+        dock.begin_layout(not restored and _last_layout is None)
         if dock.view is not None:
             dock.view.host_shown()
-        dock.request_layout_check()
         return dock
     except Exception:
         dock.close()
