@@ -44,6 +44,21 @@ The Maya adapter owns thread selection, main-window wrapping and WebView constru
 
 Batch Maya does not create a menu or panel. A host with the wrong Qt ABI fails before creating a WebView. With the native dependencies installed but the web bundle missing, the dock shows diagnostics. A valid web bundle without a registration stays unbound.
 
+## When a panel cannot open
+
+If QtPy and Maya's PySide load but the panel reports an incompatible Core, check the
+**public** `auroraview.adapter` exports `register_host_package` and `QtHostAdapterMixin`.
+Both are required by `auroraview-maya==0.1.1`. A copy in an internal module does not
+satisfy that contract. Use an AuroraView Core build in `>=0.5.24,<0.6.0` matching
+Maya's Python ABI. For Maya 2022 on Windows use the CPython 3.7 x64 wheel. Check
+the active Python search order before changing dependencies. Save your work before
+restarting Maya with the corrected environment.
+
+The [diagnostic guide](docs/maya-panel-diagnostics.md) distinguishes a missing
+adapter, an incompatible Core, Qt binding errors and web package verification.
+The existing notice follows Maya's UI language in English, Chinese and Japanese.
+It never displays the native exception or its local module paths.
+
 ## Development
 
 Install the shared SDK wheel in the test interpreter or add its `src` directory to `PYTHONPATH`. Run `vx just check` and `vx just package` with the Python build frontend installed. Native dependencies are optional for no-SDK unit tests. The Qt-only tests require an offscreen Qt 6 test environment. For a separate batch smoke test use an isolated `MAYA_APP_DIR` and run `mayapy tools/maya_batch_smoke.py --installed` after provisioning both wheels on the host search path.

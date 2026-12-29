@@ -7,8 +7,8 @@ import uuid
 from dcc_assistant_host.qt_layout import fit_initial_panel, panel_sizes
 
 from . import surface
-from .bundle import NotReady
 from .context import current_context
+from .diagnostics import PanelUnavailable, adapter_errors, language, text
 
 MENU = "dccMcpMayaAssistantMenu"
 DOCK = "dccMcpMayaAssistantDock"
@@ -100,40 +100,42 @@ def install_menu():
 def _qt_owner(cmds):
     # Select the PySide ABI supplied by this Maya before importing the adapter.
     major = str(cmds.about(qtVersion=True)).partition(".")[0]
-    if major == "6":
-        from PySide6 import QtCore, QtWidgets
-    elif major == "5":
-        from PySide2 import QtCore, QtWidgets
-    else:
-        raise RuntimeError("Unsupported Maya Qt version; expected Qt 5 or 6.")
     try:
+        if major == "6":
+            from PySide6 import QtCore, QtWidgets
+        elif major == "5":
+            from PySide2 import QtCore, QtWidgets
+        else:
+            raise PanelUnavailable("qt", cmds)
+    except (ImportError, OSError):
+        raise PanelUnavailable("qt", cmds) from None
+    with adapter_errors(cmds):
         from auroraview_maya import get_maya_main_window, get_qt_binding
-    except (ImportError, OSError) as exc:
-        raise NotReady("Install AuroraView Maya and its matching Qt dependencies.") from exc
-    binding, api = get_qt_binding()
-    if (binding, api) != ("PySide6" if major == "6" else "PySide2", int(major)):
-        raise NotReady("AuroraView must use the PySide binding supplied by this Maya.")
-    return QtCore, QtWidgets, get_maya_main_window(base_type=QtWidgets.QMainWindow)
+
+        binding, api = get_qt_binding()
+        if (binding, api) != ("PySide6" if major == "6" else "PySide2", int(major)):
+            raise PanelUnavailable("qt", cmds)
+        return QtCore, QtWidgets, get_maya_main_window(base_type=QtWidgets.QMainWindow)
 
 
-def _add_unavailable_notice(core, widgets, body, layout, detail):
+def _add_unavailable_notice(core, widgets, body, layout, code, lang):
     """Only the fallback owns a native status; a loaded page owns its own chrome."""
     layout.setContentsMargins(16, 16, 16, 12)
     layout.setSpacing(8)
-    title = widgets.QLabel("Chat unavailable", body)
+    title = widgets.QLabel(text("title", lang), body)
     font = title.font()
     font.setBold(True)
     title.setFont(font)
     layout.addWidget(title)
 
-    reason = widgets.QLabel(detail, body)
+    reason = widgets.QLabel(text(code, lang), body)
     reason.setTextFormat(core.Qt.PlainText)
     reason.setWordWrap(True)
     layout.addWidget(reason)
 
     toggle = widgets.QToolButton(body)
     toggle.setObjectName("mayaAssistantConnectionDetails")
-    toggle.setText("Connection details")
+    toggle.setText(text("details", lang))
     toggle.setCheckable(True)
     toggle.setFocusPolicy(core.Qt.StrongFocus)
     toggle.setToolButtonStyle(core.Qt.ToolButtonTextBesideIcon)
@@ -152,17 +154,30 @@ def _add_unavailable_notice(core, widgets, body, layout, detail):
             # Diagnostic only: never start a server or use an old ID to bind a chat.
             instance_id = current_context().instance_id
             registration = (
-                "Maya MCP instance: " + instance_id
+                text("instance", lang) + ": " + instance_id
                 if instance_id
-                else "No confirmed Maya MCP instance."
+                else text("unbound", lang)
             )
-            diagnostics.setText(registration + "\nPersonal Agent session: not connected.")
+            diagnostics.setText(registration + "\n" + text("offline", lang))
         else:
             diagnostics.clear()
         toggle.setArrowType(core.Qt.DownArrow if expanded else core.Qt.RightArrow)
         diagnostics.setVisible(expanded)
 
     toggle.toggled.connect(show_details)
+
+
+def _mount_or_notice(cmds, core, widgets, body, layout):
+    try:
+        return surface.mount(body, layout, timer_type=core.QTimer)
+    except PanelUnavailable as exc:
+        code = exc.code
+    except Exception:
+        # Never forward native tracebacks or module search paths to Maya's log.
+        LOG.error("DCC Buddy could not initialize the Maya panel.")
+        code = "failed"
+    _add_unavailable_notice(core, widgets, body, layout, code, language(cmds))
+    return None
 
 
 def _show_new(cmds, on_close):
@@ -198,19 +213,7 @@ def _show_new(cmds, on_close):
         dock.setWidget(body)
         layout = widgets.QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
-        try:
-            dock.view = surface.mount(body, layout, timer_type=core.QTimer)
-        except NotReady as exc:
-            _add_unavailable_notice(core, widgets, body, layout, str(exc))
-        except Exception:
-            LOG.exception("Native DCC Assistant surface failed to initialize")
-            _add_unavailable_notice(
-                core,
-                widgets,
-                body,
-                layout,
-                "AuroraView could not open the assistant. See Maya's Script Editor.",
-            )
+        dock.view = _mount_or_notice(cmds, core, widgets, body, layout)
         owner.addDockWidget(core.Qt.RightDockWidgetArea, dock)
         dock.show()
         if dock.view is not None:
