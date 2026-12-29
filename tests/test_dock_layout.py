@@ -365,6 +365,18 @@ class TestDockLayout(unittest.TestCase):
             poll()
             child_timer.timeout.connect.call_args[0][0]()
             poll()
+            if not callable(getattr(shared.LinkedSurface, "on_first_ready", None)):
+                # Older host SDKs clear loading and remove feedback as soon as the entry resolves.
+                self.assertFalse(dock.view.loading)
+                self.assertFalse(dock._awaiting_ready)
+                layout_timer.start.assert_not_called()
+                self.owner.resizeDocks.assert_not_called()
+                factory.return_value.assert_called_once()
+                view.show.assert_called_once_with()
+                bridge.return_value.install.assert_called_once_with()
+                session.assert_called_once()
+                self.mount.assert_called_once()
+                return
             self.assertTrue(dock.view.loading)
             layout_timer.start.assert_not_called()
             # A delayed handshake can finish well after the native QWidget was shown.
@@ -382,10 +394,6 @@ class TestDockLayout(unittest.TestCase):
             self.assertFalse(dock.view.loading)
             self.assertEqual(dock.width(), 212)
             self.owner.resizeDocks.assert_not_called()
-            if not callable(getattr(shared.LinkedSurface, "on_first_ready", None)):
-                self.assertEqual(order, ["removed"])
-                self.assertFalse(dock._awaiting_ready)
-                return
             self.assertEqual(order, ["removed", "scheduled"])
             self.settle()
             self.assertEqual(dock.size(), (950, 1500))
