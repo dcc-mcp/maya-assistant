@@ -3,8 +3,9 @@
 import logging
 import threading
 import uuid
+from typing import NamedTuple
 
-from dcc_assistant_host.qt_layout import fit_initial_panel, panel_sizes
+from dcc_assistant_host.qt_layout import fit_tool_window, panel_sizes
 
 from . import surface
 from .context import current_context
@@ -22,6 +23,20 @@ LOG = logging.getLogger(__name__)
 _menu = None
 _owned_item = None
 _dock = None
+_last_layout = None
+
+# A title strip and one control need about 64 logical pixels. The SDK's
+# preferred reading width is intentionally not a minimum for an artist's dock.
+_STRIP_EXTENT = 64
+_LAYOUT_DELAY_MS = 100
+
+
+class _DockLayout(NamedTuple):
+    """Value copies only. No surviving widgets, settings writes or whole-workspace snapshots."""
+
+    area: object
+    size: object
+    floating_geometry: object
 
 
 def _main_thread():
@@ -180,6 +195,63 @@ def _mount_or_notice(cmds, core, widgets, body, layout):
     return None
 
 
+def _preferred_size(dock, owner):
+    minimum, width = panel_sizes(dock.logicalDpiX(), owner.width())
+    return width, min(2 * minimum, max(minimum, owner.height() // 2))
+
+
+def _strip_extent(dock):
+    return round(_STRIP_EXTENT * max(1.0, dock.logicalDpiX() / 96.0))
+
+
+def _remember_layout(dock, owner, qt):
+    global _last_layout
+    if dock is not _dock:
+        return
+    try:
+        if owner.isMinimized() or min(dock.width(), dock.height()) < _strip_extent(dock):
+            return
+        area = owner.dockWidgetArea(dock)
+        if area not in (qt.LeftDockWidgetArea, qt.RightDockWidgetArea):
+            area = qt.RightDockWidgetArea
+        geometry = dock.saveGeometry() if dock.isFloating() else None
+        _last_layout = _DockLayout(area, dock.size(), geometry)
+    except RuntimeError:
+        # Maya can release the native owner first during shutdown. Never let a
+        # best-effort layout snapshot prevent closing the view and its bridge.
+        return
+
+
+def _repair_layout(dock, owner, qt, verifying):
+    """Return True only when a dock layout request needs one deferred readback."""
+    width, height = dock.width(), dock.height()
+    threshold = _strip_extent(dock)
+    narrow, short = width < threshold, height < threshold
+    if not (narrow or short):
+        return False
+
+    if dock.isFloating():
+        target_width, target_height = _preferred_size(dock, owner)
+        dock.resize(target_width if narrow else width, target_height if short else height)
+        return False
+    if verifying:
+        # Maya's splitters could not make room. Keep this same view and bridge.
+        dock.setFloating(True)
+        fit_tool_window(dock, owner)
+        return False
+
+    # A workspace restored from an older version can still have a top strip.
+    # Moving it to a side may itself fix one or both dimensions.
+    if owner.dockWidgetArea(dock) not in (qt.LeftDockWidgetArea, qt.RightDockWidgetArea):
+        owner.addDockWidget(qt.RightDockWidgetArea, dock)
+    target_width, target_height = _preferred_size(dock, owner)
+    if dock.width() < threshold:
+        owner.resizeDocks([dock], [target_width], qt.Horizontal)
+    if dock.height() < threshold:
+        owner.resizeDocks([dock], [target_height], qt.Vertical)
+    return True
+
+
 def _show_new(cmds, on_close):
     core, widgets, owner = _qt_owner(cmds)
     if owner.findChild(widgets.QDockWidget, DOCK):
@@ -187,16 +259,46 @@ def _show_new(cmds, on_close):
 
     class AssistantDock(widgets.QDockWidget):
         view = None
+        reopen_size = None
+
+        def __init__(self):
+            super().__init__(TITLE, owner)
+            self.setAllowedAreas(core.Qt.LeftDockWidgetArea | core.Qt.RightDockWidgetArea)
+            self._closed = False
+            self._layout_timer = core.QTimer(self)
+            self._layout_timer.setSingleShot(True)
+            self._layout_timer.timeout.connect(self._check_layout)
 
         def sizeHint(self):
+            if self.reopen_size is not None:
+                return self.reopen_size
             hint = super().sizeHint()
             if self.view is not None:
-                hint.setWidth(panel_sizes(self.logicalDpiX(), owner.width())[1])
+                width, height = _preferred_size(self, owner)
+                hint.setWidth(width)
+                if hint.height() < _strip_extent(self):
+                    hint.setHeight(height)
             return hint
+
+        def request_layout_check(self):
+            # Reopening also rechecks an already visible dock. A single owned
+            # timer coalesces menu clicks and lets Maya finish its layout first.
+            self._verifying = False
+            self._layout_timer.start(_LAYOUT_DELAY_MS)
+
+        def _check_layout(self):
+            if self._closed or not self.isVisible() or owner.isMinimized():
+                return
+            if _repair_layout(self, owner, core.Qt, self._verifying):
+                self._verifying = True
+                self._layout_timer.start(_LAYOUT_DELAY_MS)
 
         def closeEvent(self, event):
             super().closeEvent(event)
             if event.isAccepted():
+                self._closed = True
+                self._layout_timer.stop()
+                _remember_layout(self, owner, core.Qt)
                 if self.view is not None:
                     self.view.close()
                     self.view = None
@@ -205,7 +307,7 @@ def _show_new(cmds, on_close):
                 # so an immediate reopen can make a distinct, owned generation.
                 self.setObjectName("")
 
-    dock = AssistantDock(TITLE, owner)
+    dock = AssistantDock()
     try:
         dock.setObjectName(DOCK)
         dock.setAttribute(core.Qt.WA_DeleteOnClose, True)
@@ -214,11 +316,19 @@ def _show_new(cmds, on_close):
         layout = widgets.QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
         dock.view = _mount_or_notice(cmds, core, widgets, body, layout)
-        owner.addDockWidget(core.Qt.RightDockWidgetArea, dock)
+        if not owner.restoreDockWidget(dock):
+            # WA_DeleteOnClose can leave no Qt placeholder on an immediate reopen.
+            previous = _last_layout
+            if previous:
+                dock.reopen_size = previous.size
+            owner.addDockWidget(previous.area if previous else core.Qt.RightDockWidgetArea, dock)
+            if previous and previous.floating_geometry is not None:
+                dock.setFloating(True)
+                dock.restoreGeometry(previous.floating_geometry)
         dock.show()
         if dock.view is not None:
             dock.view.host_shown()
-            fit_initial_panel(dock, owner, core)
+        dock.request_layout_check()
         return dock
     except Exception:
         dock.close()
@@ -241,17 +351,19 @@ def open_panel(*_):
     if _dock is not None:
         _dock.show()
         _dock.raise_()
+        _dock.request_layout_check()
         return _dock
     _dock = _show_new(cmds, _forget)
     return _dock
 
 
 def uninstall_menu():
-    global _menu, _owned_item
+    global _menu, _owned_item, _last_layout
     _main_thread()
     from maya import cmds
 
     if _dock is not None:
         _dock.close()
+    _last_layout = None
     _remove_contribution(cmds, _menu, _owned_item)
     _menu, _owned_item = None, None
