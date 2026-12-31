@@ -11,7 +11,14 @@ from .diagnostics import PanelUnavailable, adapter_errors, language, text
 
 
 def _maya_frontend():
-    """Check the public Core exports used by auroraview-maya before registration."""
+    """Check the public Core exports required by pinned auroraview-maya==0.1.1.
+
+    ``auroraview-maya==0.1.1`` still imports ``register_host_package`` during
+    registration and ``QtHostAdapterMixin`` in its host class.  Accepting a
+    Core that only exports ``register_host_adapter`` and ``HostAdapter`` would
+    pass this preflight and then fail inside ``create_frontend()``, so keep
+    checking the legacy exports until a compatible adapter release is pinned.
+    """
     import auroraview_maya
 
     factory = getattr(auroraview_maya, "create_frontend", None)
