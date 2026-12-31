@@ -1,4 +1,4 @@
-"""Keep the Maya consumer aligned with AuroraView's public host contract."""
+"""Keep the Maya consumer aligned with the pinned auroraview-maya==0.1.1 contract."""
 
 import sys
 import unittest
@@ -13,48 +13,60 @@ from maya_assistant.diagnostics import PanelUnavailable  # noqa: E402
 
 
 class SurfaceApiTests(unittest.TestCase):
-    def test_accepts_current_public_host_registration_api(self):
-        factory = Mock()
-        adapter = SimpleNamespace(
-            register_host_adapter=Mock(),
-            HostAdapter=object,
-        )
-        module = SimpleNamespace(create_frontend=factory)
+    def _load_with(self, adapter, *, factory=None, has_factory=True):
+        module = SimpleNamespace(create_frontend=factory) if has_factory else SimpleNamespace()
         core = ModuleType("auroraview")
         core.adapter = adapter
-        with patch.dict(
+        return patch.dict(
             sys.modules,
             {"auroraview": core, "auroraview_maya": module, "auroraview.adapter": adapter},
-        ):
-            self.assertIs(surface._maya_frontend(), factory)
+        )
 
-    def test_accepts_legacy_transitional_api_for_existing_kits(self):
+    def test_accepts_pinned_adapter_host_contract(self):
         factory = Mock()
         adapter = SimpleNamespace(
             register_host_package=Mock(),
             QtHostAdapterMixin=object,
         )
-        module = SimpleNamespace(create_frontend=factory)
-        core = ModuleType("auroraview")
-        core.adapter = adapter
-        with patch.dict(
-            sys.modules,
-            {"auroraview": core, "auroraview_maya": module, "auroraview.adapter": adapter},
-        ):
+        with self._load_with(adapter, factory=factory):
             self.assertIs(surface._maya_frontend(), factory)
 
-    def test_rejects_a_core_without_either_public_contract(self):
-        adapter = SimpleNamespace()
-        module = SimpleNamespace(create_frontend=Mock())
-        core = ModuleType("auroraview")
-        core.adapter = adapter
-        with patch.dict(
-            sys.modules,
-            {"auroraview": core, "auroraview_maya": module, "auroraview.adapter": adapter},
-        ):
+    def test_rejects_current_only_public_api_until_adapter_supports_it(self):
+        adapter = SimpleNamespace(
+            register_host_adapter=Mock(),
+            HostAdapter=object,
+        )
+        with self._load_with(adapter, factory=Mock()):
             with self.assertRaises(PanelUnavailable) as error:
                 surface._maya_frontend()
         self.assertEqual(error.exception.code, "core")
+
+    def test_rejects_a_core_without_required_exports(self):
+        cases = (
+            SimpleNamespace(),
+            SimpleNamespace(register_host_package=Mock()),
+            SimpleNamespace(QtHostAdapterMixin=object),
+            SimpleNamespace(register_host_package="not-callable", QtHostAdapterMixin=object),
+            SimpleNamespace(register_host_package=Mock(), QtHostAdapterMixin="not-callable"),
+        )
+        for adapter in cases:
+            with self.subTest(adapter=adapter):
+                with self._load_with(adapter, factory=Mock()):
+                    with self.assertRaises(PanelUnavailable) as error:
+                        surface._maya_frontend()
+                self.assertEqual(error.exception.code, "core")
+
+    def test_rejects_missing_or_non_callable_adapter_factory(self):
+        adapter = SimpleNamespace(
+            register_host_package=Mock(),
+            QtHostAdapterMixin=object,
+        )
+        for kwargs in ({"has_factory": False}, {"factory": None}, {"factory": "not-callable"}):
+            with self.subTest(kwargs=kwargs):
+                with self._load_with(adapter, **kwargs):
+                    with self.assertRaises(PanelUnavailable) as error:
+                        surface._maya_frontend()
+                self.assertEqual(error.exception.code, "adapter")
 
 
 if __name__ == "__main__":

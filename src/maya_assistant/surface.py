@@ -11,14 +11,13 @@ from .diagnostics import PanelUnavailable, adapter_errors, language, text
 
 
 def _maya_frontend():
-    """Check the public Core contract used by auroraview-maya before registration.
+    """Check the public Core exports required by pinned auroraview-maya==0.1.1.
 
-    AuroraView 0.5.24 moved host registration to ``HostAdapter`` and
-    ``register_host_adapter``.  ``QtHostAdapterMixin`` and
-    ``register_host_package`` belonged to the transitional adapter contract and
-    must not be treated as required exports.  Keeping the legacy branch here
-    lets an already installed older 0.5 kit fail gracefully while the current
-    adapter can use the public registry.
+    ``auroraview-maya==0.1.1`` still imports ``register_host_package`` during
+    registration and ``QtHostAdapterMixin`` in its host class.  Accepting a
+    Core that only exports ``register_host_adapter`` and ``HostAdapter`` would
+    pass this preflight and then fail inside ``create_frontend()``, so keep
+    checking the legacy exports until a compatible adapter release is pinned.
     """
     import auroraview_maya
 
@@ -28,14 +27,9 @@ def _maya_frontend():
 
     from auroraview import adapter
 
-    current_api = (
-        callable(getattr(adapter, "register_host_adapter", None))
-        and getattr(adapter, "HostAdapter", None) is not None
-    )
-    legacy_api = callable(getattr(adapter, "register_host_package", None)) and callable(
+    if not callable(getattr(adapter, "register_host_package", None)) or not callable(
         getattr(adapter, "QtHostAdapterMixin", None)
-    )
-    if not (current_api or legacy_api):
+    ):
         raise PanelUnavailable("core")
     return factory
 
